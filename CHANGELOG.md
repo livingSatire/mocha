@@ -74,3 +74,48 @@ One entry per milestone. Format follows Keep a Changelog loosely.
   run covering initialize → diagnostics → hover → completion → rename →
   shutdown. `cargo clippy --all-targets -- -D warnings` and `cargo test`
   clean at every milestone gate.
+
+### G1 — Git model
+- `src/git.rs`: repo discovery, `git status --porcelain=v1 -z -b` parsing
+  (staged/unstaged/untracked, renames, branch + ahead/behind) as a pure,
+  unit-tested function; CLI action wrappers (add/restore/commit/diff/log/
+  branch checkout); `GitState` panel model with refresh/selection.
+
+### G2 — Bottom panel + read-only Git tab
+- Bottom panel shell (Terminal/Git tabs, close button), `PaneFocus`
+  generalised to `Focus::{Editor, Explorer, Git, Terminal}`, dynamic
+  layout (`layout_areas`, unit-tested at tiny sizes), branch in header
+  and status bar.
+
+### G3 — Git actions
+- Stage/unstage/stage-all, discard with confirmation (dirty open tabs are
+  protected; clean tabs reload from disk), commit via bottom prompt,
+  open-file-from-panel, diff overlay with coloured +/- lines.
+
+### G4 — Git polish
+- Log overlay (`l`) with show-commit diff, branch checkout prompt (`b`)
+  with branch-list validation, 5 s auto-refresh while the Git tab is
+  visible, refresh after every mutation and after file deletions.
+
+### T1 — Integrated terminal core
+- `src/terminal.rs`: `portable-pty` spawn of `$SHELL` in the project
+  root, reader thread over mpsc, `vt100` screen emulation (colours,
+  attrs, wide cells, scrollback), resize via `SIGWINCH`, exit detection.
+
+### T2 — Terminal input
+- Full key forwarding (`key_to_bytes`: Ctrl letters incl. interrupt,
+  arrows/Home/End with modifiers, F-keys, Alt meta), bracketed paste,
+  cursor shown only in terminal focus, shell-exit → Enter/`r` restart.
+
+### T3 — Combined panel UX
+- `Alt+G`/`Alt+T`/`Alt+\`` panel keys, `F8` focus cycle, mouse clicks on
+  panel tabs/rows and wheel scrolling (git selection / terminal
+  scrollback), layout hardening. Note: `Ctrl+\`` cannot be distinguished
+  from a plain backtick without the kitty keyboard protocol, so the
+  toggle is `Alt+\`` (Ctrl+` also accepted where reported).
+
+### TODO (parked, not in this batch)
+- **rust-analyzer verification against a real server** (the client is
+  proven against a fake JSON-RPC server; install rust-analyzer and run
+  the same flows). Follow-ups: incremental `didChange`, code actions,
+  references, and surfacing diagnostics in a bottom-panel Problems tab.

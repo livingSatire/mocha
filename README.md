@@ -57,7 +57,28 @@ Core keys:
 | `^Z` / `^Y` | Undo / redo |
 | `^A` / `^E` | Line start / end (`Alt+A` selects all) |
 | `Alt+H`, `Ctrl+]`, `Ctrl+Space`, `F2` | LSP hover, go-to-definition, completion, rename |
-| Mouse | Click tabs/explorer/editor, Shift+click extends selection, wheel scrolls |
+| `Alt+G` / `Alt+T` / `Alt+\`` | Open bottom panel on the Git tab / Terminal tab / hide panel |
+| `F8` | Cycle focus: editor → explorer → git → terminal |
+| Mouse | Click tabs/explorer/editor/panel, Shift+click extends selection, wheel scrolls |
+
+### Git panel & integrated terminal
+
+`Alt+G` opens the Git tab in the bottom panel: branch and ahead/behind in
+the header and status bar, with **Staged / Changes / Untracked** sections.
+Keys there: `↑↓` move, `Enter` open file, `Space`/`s` stage, `u` unstage,
+`a` stage all, `d` diff, `c` commit (bottom prompt; your git hooks run),
+`x` discard (asks first; untracked means delete), `l` log, `b` checkout
+branch, `r` refresh. It shells out to the `git` CLI, so your config,
+hooks, and credential helpers apply. Push/pull are intentionally left to
+the terminal.
+
+`Alt+T` opens the integrated terminal: a real PTY running `$SHELL`
+(inherited environment, `TERM=xterm-256color`) in the project root.
+Every key goes to the shell while it's focused — `Ctrl+C` interrupts,
+arrows and `Alt`+key work in readline, full-screen apps run inside the
+panel. Hiding the panel does not kill the shell; if it exits, `Enter`
+restarts it. Mouse *reporting* to shell apps isn’t forwarded yet (clicks
+just focus panes).
 
 Explorer keys (after `F6`): arrows move, `Enter` opens or
 expands/collapses, `n`/`N` new file/folder, `F2` rename, `Del` delete
