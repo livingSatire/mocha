@@ -187,10 +187,6 @@ impl TerminalPanel {
         (col, row)
     }
 
-    pub fn screen_text(&self) -> String {
-        self.parser.screen().contents()
-    }
-
     /// Render the current grid as ratatui lines (one per row).
     pub fn screen_lines(&self) -> Vec<Line<'static>> {
         let screen = self.parser.screen();
@@ -401,6 +397,19 @@ mod tests {
     use super::*;
     use crossterm::event::{KeyEventKind, KeyEventState};
 
+    fn term_text(t: &TerminalPanel) -> String {
+        t.screen_lines()
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
         KeyEvent {
             code,
@@ -464,7 +473,7 @@ mod tests {
         // /bin/sh (not $SHELL): deterministic startup, no rc-file noise.
         let dir = std::env::temp_dir();
         let shell = "/bin/sh";
-        let mut term = match TerminalPanel::spawn(&shell, &dir, 80, 24) {
+        let mut term = match TerminalPanel::spawn(shell, &dir, 80, 24) {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("spawn unavailable: {e}");
@@ -475,13 +484,13 @@ mod tests {
         let mut found = false;
         for _ in 0..200 {
             term.poll();
-            if term.screen_text().contains("hi-42") {
+            if term_text(&term).contains("hi-42") {
                 found = true;
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        assert!(found, "terminal output missing; screen: {:?}", term.screen_text());
+        assert!(found, "terminal output missing; screen: {:?}", term_text(&term));
         term.kill();
     }
 
@@ -498,7 +507,7 @@ mod tests {
         let mut found = false;
         for _ in 0..200 {
             term.poll();
-            if term.screen_text().contains("resized-ok") {
+            if term_text(&term).contains("resized-ok") {
                 found = true;
                 break;
             }

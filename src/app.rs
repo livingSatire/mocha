@@ -48,9 +48,17 @@ impl Tab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PaneFocus {
+pub enum Focus {
     Editor,
     Explorer,
+    Git,
+    Terminal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BottomTab {
+    Terminal,
+    Git,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +88,10 @@ pub enum ConfirmAction {
     QuitApp,
     CloseTab(u64),
     DeletePath(PathBuf),
+    GitDiscard {
+        paths: Vec<PathBuf>,
+        include_staged: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +101,8 @@ pub enum InputKind {
     NewFolder,
     RenamePath(PathBuf),
     LspRename,
+    GitCommit,
+    CheckoutBranch,
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +119,8 @@ impl InputState {
             InputKind::NewFolder => "New folder",
             InputKind::RenamePath(_) => "Rename to",
             InputKind::LspRename => "Rename symbol to",
+            InputKind::GitCommit => "Commit message",
+            InputKind::CheckoutBranch => "Checkout branch",
         }
     }
 }
@@ -130,6 +146,15 @@ pub enum Overlay {
         items: Vec<lsp::CompletionItem>,
         selected: usize,
     },
+    GitDiff {
+        title: String,
+        text: String,
+        scroll: usize,
+    },
+    GitLog {
+        commits: Vec<crate::git::CommitInfo>,
+        selected: usize,
+    },
     Input(InputState),
 }
 
@@ -141,7 +166,7 @@ pub struct App {
     pub active: usize,
     next_tab_id: u64,
     next_untitled: u32,
-    pub focus: PaneFocus,
+    pub focus: Focus,
     pub sidebar_visible: bool,
     pub tree: FileTree,
     pub overlay: Overlay,
@@ -164,6 +189,20 @@ pub struct App {
     pub last_tree_start: usize,
     pub tree_scroll: usize,
     pub last_cursor_rect: Option<Rect>,
+    // bottom panel (git + integrated terminal)
+    pub bottom_open: bool,
+    pub bottom_tab: BottomTab,
+    pub panel_height: u16,
+    pub git: crate::git::GitState,
+    pub term: Option<crate::terminal::TerminalPanel>,
+    pub term_error: Option<String>,
+    pub last_term_cols: u16,
+    pub last_term_rows: u16,
+    pub last_bottom_tab_rects: Vec<Rect>,
+    pub last_panel_close_rect: Option<Rect>,
+    pub last_git_area: Option<Rect>,
+    pub last_git_start: usize,
+    pub last_term_area: Option<Rect>,
 }
 
 impl App {
@@ -210,7 +249,7 @@ impl App {
             active: 0,
             next_tab_id: 1,
             next_untitled: 1,
-            focus: PaneFocus::Editor,
+            focus: Focus::Editor,
             sidebar_visible: true,
             tree,
             overlay: Overlay::None,
@@ -232,7 +271,21 @@ impl App {
             last_tree_start: 0,
             tree_scroll: 0,
             last_cursor_rect: None,
+            bottom_open: false,
+            bottom_tab: BottomTab::Git,
+            panel_height: 12,
+            git: crate::git::GitState::new(),
+            term: None,
+            term_error: None,
+            last_term_cols: 80,
+            last_term_rows: 24,
+            last_bottom_tab_rects: Vec::new(),
+            last_panel_close_rect: None,
+            last_git_area: None,
+            last_git_start: 0,
+            last_term_area: None,
         };
+        app.git.refresh(&app.project_root.clone());
 
         let mut recovery_status: Option<String> = None;
         for p in &paths {
@@ -359,7 +412,7 @@ impl App {
         }
         self.flush_lsp(self.active);
         self.active = index;
-        self.focus = PaneFocus::Editor;
+        self.focus = Focus::Editor;
         let path = self.tabs[self.active].path().map(|p| p.to_path_buf());
         if let Some(p) = path {
             self.tree.reveal(&p);
@@ -439,19 +492,464 @@ impl App {
 
     pub fn toggle_sidebar(&mut self) {
         self.sidebar_visible = !self.sidebar_visible;
-        if !self.sidebar_visible && self.focus == PaneFocus::Explorer {
-            self.focus = PaneFocus::Editor;
+        if !self.sidebar_visible && self.focus == Focus::Explorer {
+            self.focus = Focus::Editor;
         }
     }
 
     pub fn focus_explorer(&mut self) {
         if self.sidebar_visible {
-            self.focus = PaneFocus::Explorer;
+            self.focus = Focus::Explorer;
         }
     }
 
     pub fn focus_editor(&mut self) {
-        self.focus = PaneFocus::Editor;
+        self.focus = Focus::Editor;
+    }
+
+    // ----- bottom panel (git + terminal) -----
+
+    pub fn toggle_bottom_panel(&mut self, tab: Option<BottomTab>) {
+        if let Some(t) = tab {
+            self.bottom_tab = t;
+        }
+        if self.bottom_open && tab.is_none() {
+            self.bottom_open = false;
+            if matches!(self.focus, Focus::Git | Focus::Terminal) {
+                self.focus = Focus::Editor;
+            }
+            return;
+        }
+        self.bottom_open = true;
+        self.focus = match self.bottom_tab {
+            BottomTab::Git => Focus::Git,
+            BottomTab::Terminal => Focus::Terminal,
+        };
+        if self.bottom_tab == BottomTab::Git {
+            self.refresh_git();
+        }
+    }
+
+    pub fn open_bottom(&mut self, tab: BottomTab) {
+        self.bottom_tab = tab;
+        self.bottom_open = true;
+        self.focus = match tab {
+            BottomTab::Git => Focus::Git,
+            BottomTab::Terminal => Focus::Terminal,
+        };
+        if tab == BottomTab::Git {
+            self.refresh_git();
+        }
+        if tab == BottomTab::Terminal {
+            self.term_error = None; // allow spawn retry
+        }
+    }
+
+    /// F8: cycle Editor → Explorer → Git → Terminal (skipping hidden panes).
+    pub fn cycle_focus(&mut self) {
+        let order = [
+            Focus::Editor,
+            Focus::Explorer,
+            Focus::Git,
+            Focus::Terminal,
+        ];
+        let cur = order.iter().position(|f| *f == self.focus).unwrap_or(0);
+        for step in 1..=order.len() {
+            let next = order[(cur + step) % order.len()];
+            match next {
+                Focus::Explorer if !self.sidebar_visible => continue,
+                Focus::Git => {
+                    self.open_bottom(BottomTab::Git);
+                    return;
+                }
+                Focus::Terminal => {
+                    self.open_bottom(BottomTab::Terminal);
+                    return;
+                }
+                _ => {
+                    self.focus = next;
+                    return;
+                }
+            }
+        }
+    }
+
+    pub fn refresh_git(&mut self) {
+        let root = self.project_root.clone();
+        self.git.refresh(&root);
+    }
+
+    fn repo_root(&self) -> Option<PathBuf> {
+        self.git.repo_root.clone()
+    }
+
+    fn git_action_result(&mut self, result: Result<String, String>, ok_msg: &str) {
+        match result {
+            Ok(out) => {
+                self.refresh_git();
+                let first = out.lines().next().unwrap_or("").trim();
+                if first.is_empty() {
+                    self.set_status(ok_msg.to_string());
+                } else {
+                    self.set_status(format!("{ok_msg}: {first}"));
+                }
+            }
+            Err(e) => self.set_status(format!("git: {e}")),
+        }
+    }
+
+    pub fn git_stage_selected(&mut self, toggle: bool) {
+        let Some((section, entry)) = self.git.selected_entry() else {
+            return;
+        };
+        let Some(root) = self.repo_root() else { return };
+        match section {
+            crate::git::Section::Staged => {
+                if toggle {
+                    let r = crate::git::unstage_paths(&root, std::slice::from_ref(&entry.path));
+                    self.git_action_result(r, "Unstaged");
+                } else {
+                    self.set_status("Already staged (u unstages)");
+                }
+            }
+            _ => {
+                let r = crate::git::stage_paths(&root, std::slice::from_ref(&entry.path));
+                self.git_action_result(r, "Staged");
+            }
+        }
+    }
+
+    pub fn git_unstage_selected(&mut self) {
+        let Some((section, entry)) = self.git.selected_entry() else {
+            return;
+        };
+        if section != crate::git::Section::Staged {
+            self.set_status("Nothing staged for this entry");
+            return;
+        }
+        let Some(root) = self.repo_root() else { return };
+        let r = crate::git::unstage_paths(&root, std::slice::from_ref(&entry.path));
+        self.git_action_result(r, "Unstaged");
+    }
+
+    pub fn git_stage_all(&mut self) {
+        let Some(root) = self.repo_root() else {
+            self.set_status("Not a git repository");
+            return;
+        };
+        let r = crate::git::stage_all(&root);
+        self.git_action_result(r, "Staged all changes");
+    }
+
+    /// Returns true when a clean open tab was reloaded from disk.
+    pub fn reload_path_if_clean(&mut self, path: &Path) -> bool {
+        let Some(idx) = self.tab_index_for_path(path) else {
+            return false;
+        };
+        if self.tabs[idx].is_dirty() {
+            return false;
+        }
+        if self.tabs[idx].editor.reload_from_disk().is_ok() {
+            self.tabs[idx].lsp_synced_editor_version = u64::MAX;
+            self.hl_cache = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn git_discard_execute(&mut self, paths: Vec<PathBuf>, include_staged: bool) {
+        let Some(root) = self.repo_root() else { return };
+        // refuse when an affected tab has unsaved changes
+        for p in &paths {
+            if let Some(idx) = self.tab_index_for_path(&root.join(p)) {
+                if self.tabs[idx].is_dirty() {
+                    self.set_status(format!(
+                        "{} has unsaved changes — save or discard in the editor first",
+                        self.tabs[idx].title()
+                    ));
+                    return;
+                }
+            }
+        }
+        let r = crate::git::discard_paths(&root, &paths, include_staged);
+        let abs_paths: Vec<PathBuf> = paths.iter().map(|p| root.join(p)).collect();
+        self.git_action_result(r, "Discarded changes");
+        for p in &abs_paths {
+            self.reload_path_if_clean(p);
+        }
+    }
+
+    pub fn git_commit_submit(&mut self, message: &str) -> Result<(), String> {
+        let msg = message.trim();
+        if msg.is_empty() {
+            return Err("commit message is empty".to_string());
+        }
+        let root = self.repo_root().ok_or("not a git repository")?;
+        match crate::git::commit_staged(&root, msg) {
+            Ok(out) => {
+                let first = out.lines().next().unwrap_or("committed").trim().to_string();
+                self.refresh_git();
+                self.set_status(format!("Committed: {first}"));
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn git_checkout_submit(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() || name.starts_with('-') || name.chars().any(|c| c.is_whitespace()) {
+            return Err("invalid branch name".to_string());
+        }
+        if self.tabs.iter().any(|t| t.is_dirty()) {
+            return Err("save all tabs before switching branches".to_string());
+        }
+        let root = self.repo_root().ok_or("not a git repository")?;
+        if let Ok(branches) = crate::git::list_branches(&root) {
+            if !branches.iter().any(|b| b == name) {
+                let known: Vec<&str> = branches.iter().take(5).map(|s| s.as_str()).collect();
+                return Err(format!(
+                    "no such branch '{name}' (have: {})",
+                    known.join(", ")
+                ));
+            }
+        }
+        match crate::git::checkout_branch(&root, name) {
+            Ok(_) => {
+                let paths: Vec<PathBuf> = self
+                    .tabs
+                    .iter()
+                    .filter_map(|t| t.path().map(|p| p.to_path_buf()))
+                    .collect();
+                for p in paths {
+                    self.reload_path_if_clean(&p);
+                }
+                let _ = self.tree.refresh();
+                self.refresh_git();
+                self.set_status(format!("Checked out {name}"));
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn git_open_selected(&mut self) {
+        let Some((_, entry)) = self.git.selected_entry() else {
+            return;
+        };
+        let Some(root) = self.repo_root() else { return };
+        let abs = root.join(&entry.path);
+        if abs.is_dir() {
+            // untracked directory: reveal it in the explorer instead
+            self.tree.reveal(&abs);
+            self.focus = Focus::Explorer;
+            self.sidebar_visible = true;
+            return;
+        }
+        self.open_file(&abs);
+        self.focus = Focus::Editor;
+    }
+
+    pub fn git_show_diff(&mut self) {
+        let Some((section, entry)) = self.git.selected_entry() else {
+            return;
+        };
+        let Some(root) = self.repo_root() else { return };
+        match crate::git::diff_for_entry(&root, &entry, section) {
+            Ok(text) => {
+                let text = cap_chars(&text, 200_000);
+                self.overlay = Overlay::GitDiff {
+                    title: format!("Diff — {}", entry.display_path()),
+                    text,
+                    scroll: 0,
+                };
+            }
+            Err(e) => self.set_status(format!("git diff: {e}")),
+        }
+    }
+
+    pub fn git_open_log(&mut self) {
+        let Some(root) = self.repo_root() else {
+            self.set_status("Not a git repository");
+            return;
+        };
+        match crate::git::log_oneline(&root, 50) {
+            Ok(commits) if commits.is_empty() => {
+                self.set_status("No commits yet");
+            }
+            Ok(commits) => {
+                self.overlay = Overlay::GitLog {
+                    commits,
+                    selected: 0,
+                };
+            }
+            Err(e) => self.set_status(format!("git log: {e}")),
+        }
+    }
+
+    fn git_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Up => self.git.move_selection(-1),
+            KeyCode::Down => self.git.move_selection(1),
+            KeyCode::PageUp => self.git.move_selection(-10),
+            KeyCode::PageDown => self.git.move_selection(10),
+            KeyCode::Home => {
+                if let Some(idx) = self
+                    .git
+                    .rows()
+                    .iter()
+                    .position(|r| matches!(r, crate::git::GitRow::Entry { .. }))
+                {
+                    self.git.selected = idx;
+                }
+            }
+            KeyCode::End => {
+                let len = self.git.rows().len();
+                self.git.selected = len.saturating_sub(1);
+            }
+            KeyCode::Enter => self.git_open_selected(),
+            KeyCode::Char(' ') => self.git_stage_selected(true),
+            KeyCode::Char('s') if !ctrl => self.git_stage_selected(false),
+            KeyCode::Char('u') if !ctrl => self.git_unstage_selected(),
+            KeyCode::Char('a') if !ctrl => self.git_stage_all(),
+            KeyCode::Char('d') if !ctrl => self.git_show_diff(),
+            KeyCode::Char('c') if !ctrl => {
+                self.overlay = Overlay::Input(InputState {
+                    kind: InputKind::GitCommit,
+                    value: String::new(),
+                });
+            }
+            KeyCode::Char('b') if !ctrl => {
+                self.overlay = Overlay::Input(InputState {
+                    kind: InputKind::CheckoutBranch,
+                    value: String::new(),
+                });
+            }
+            KeyCode::Char('l') if !ctrl => self.git_open_log(),
+            KeyCode::Char('r') if !ctrl => self.refresh_git(),
+            KeyCode::Char('x') if !ctrl => {
+                if let Some((section, entry)) = self.git.selected_entry() {
+                    let Some(root) = self.repo_root() else { return };
+                    if section == crate::git::Section::Untracked {
+                        self.overlay = Overlay::Confirm {
+                            prompt: format!("Delete untracked {}?", entry.display_path()),
+                            action: ConfirmAction::DeletePath(root.join(&entry.path)),
+                        };
+                    } else {
+                        let include_staged =
+                            self.git.status.as_ref().is_some_and(|s| s.has_staged_copy(&entry.path));
+                        self.overlay = Overlay::Confirm {
+                            prompt: format!(
+                                "Discard changes to {}?{}",
+                                entry.display_path(),
+                                if include_staged { " (staged and unstaged)" } else { "" }
+                            ),
+                            action: ConfirmAction::GitDiscard {
+                                paths: vec![entry.path.clone()],
+                                include_staged,
+                            },
+                        };
+                    }
+                }
+            }
+            KeyCode::Esc => self.focus = Focus::Editor,
+            _ => {}
+        }
+    }
+
+    // ----- integrated terminal -----
+
+    pub fn ensure_terminal(&mut self, cols: u16, rows: u16) {
+        self.last_term_cols = cols;
+        self.last_term_rows = rows;
+        if self.term.is_none() {
+            if self.term_error.is_some() {
+                return;
+            }
+            let shell = crate::terminal::default_shell();
+            match crate::terminal::TerminalPanel::spawn(&shell, &self.project_root.clone(), cols, rows) {
+                Ok(t) => {
+                    self.term = Some(t);
+                }
+                Err(e) => {
+                    self.term_error = Some(e);
+                }
+            }
+        } else if let Some(t) = self.term.as_mut() {
+            t.resize(cols, rows);
+        }
+    }
+
+    pub fn poll_terminal(&mut self) {
+        if let Some(t) = self.term.as_mut() {
+            t.poll();
+        }
+    }
+
+    pub fn shutdown_terminal(&mut self) {
+        if let Some(mut t) = self.term.take() {
+            t.kill();
+        }
+    }
+
+    fn restart_terminal(&mut self) {
+        self.term = None;
+        self.term_error = None;
+        let (c, r) = (self.last_term_cols, self.last_term_rows);
+        self.ensure_terminal(c, r);
+        if self.term.is_some() {
+            self.set_status("Terminal restarted");
+        }
+    }
+
+    fn terminal_key(&mut self, key: KeyEvent) {
+        if self.term.is_none() {
+            if matches!(key.code, KeyCode::Enter) || key.code == KeyCode::Char('r') {
+                self.restart_terminal();
+            }
+            return;
+        }
+        let exited = self.term.as_ref().is_some_and(|t| t.is_exited());
+        if exited {
+            if matches!(key.code, KeyCode::Enter) || key.code == KeyCode::Char('r') {
+                self.restart_terminal();
+            }
+            return;
+        }
+        if let Some(bytes) = crate::terminal::key_to_bytes(&key) {
+            if let Some(t) = self.term.as_mut() {
+                let _ = t.write_bytes(&bytes);
+                t.set_scrollback(0); // typing jumps back to the live prompt
+            }
+        }
+    }
+
+    /// Keys intercepted even when the terminal pane is focused.
+    fn handle_terminal_escape(&mut self, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Char('`') if ctrl => {
+                self.toggle_bottom_panel(None);
+                true
+            }
+            KeyCode::F(6) => {
+                self.focus = Focus::Editor;
+                true
+            }
+            KeyCode::F(8) => {
+                self.cycle_focus();
+                true
+            }
+            KeyCode::Char('g') if alt => {
+                self.open_bottom(BottomTab::Git);
+                true
+            }
+            KeyCode::Char('t') if alt => true, // already in terminal
+            _ => false,
+        }
     }
 
     // ----- save / quit -----
@@ -796,7 +1294,15 @@ impl App {
 
     pub fn on_tick(&mut self, now: Instant) {
         self.poll_lsp();
+        self.poll_terminal();
         self.sync_active_lsp(now);
+        if self.bottom_open
+            && self.bottom_tab == BottomTab::Git
+            && matches!(self.overlay, Overlay::None)
+            && self.git.needs_refresh(now, 5)
+        {
+            self.refresh_git();
+        }
         if now.duration_since(self.last_backup_check) >= Duration::from_secs(1) {
             self.last_backup_check = now;
             let state_dir = self.state_dir.clone();
@@ -874,7 +1380,7 @@ impl App {
             .map_err(|e| format!("cannot create file: {e}"))?;
         self.tree.refresh().map_err(|e| e.to_string())?;
         self.open_file(&target);
-        self.focus = PaneFocus::Editor;
+        self.focus = Focus::Editor;
         Ok(())
     }
 
@@ -942,6 +1448,7 @@ impl App {
                 }
                 backup::clear_backup(&self.state_dir, path);
                 let _ = self.tree.refresh();
+                self.refresh_git();
                 self.set_status(format!("Deleted {}", path.display()));
             }
             Err(e) => self.set_status(format!("Delete failed: {e}")),
@@ -1081,7 +1588,14 @@ impl App {
             }
             other => {
                 self.overlay = other;
-                if self.focus == PaneFocus::Editor {
+                if self.focus == Focus::Terminal {
+                    if let Some(t) = self.term.as_mut() {
+                        if !t.is_exited() {
+                            let wrapped = format!("\x1b[200~{text}\x1b[201~");
+                            let _ = t.write_bytes(wrapped.as_bytes());
+                        }
+                    }
+                } else if self.focus == Focus::Editor {
                     self.active_editor_mut().insert_str(&text);
                 }
             }
@@ -1139,6 +1653,92 @@ impl App {
                 KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::CONTROL) => return,
                 _ => return, // swallow other keys while help is open
             },
+            Overlay::GitDiff {
+                title,
+                text,
+                mut scroll,
+            } => {
+                let total = text.lines().count();
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                match key.code {
+                    KeyCode::Char('q') if ctrl => {
+                        self.request_quit();
+                        return;
+                    }
+                    KeyCode::Esc | KeyCode::Char('q') => return,
+                    KeyCode::Up => scroll = scroll.saturating_sub(1),
+                    KeyCode::Down => scroll = scroll.saturating_add(1).min(total.saturating_sub(1)),
+                    KeyCode::PageUp => scroll = scroll.saturating_sub(10),
+                    KeyCode::PageDown => {
+                        scroll = scroll.saturating_add(10).min(total.saturating_sub(1))
+                    }
+                    KeyCode::Home => scroll = 0,
+                    KeyCode::End => scroll = total.saturating_sub(1),
+                    _ => {}
+                }
+                self.overlay = Overlay::GitDiff { title, text, scroll };
+                return;
+            }
+            Overlay::GitLog {
+                commits,
+                mut selected,
+            } => {
+                match key.code {
+                    KeyCode::Esc => return,
+                    KeyCode::Up => {
+                        selected = selected.saturating_sub(1);
+                        self.overlay = Overlay::GitLog { commits, selected };
+                    }
+                    KeyCode::Down => {
+                        if selected + 1 < commits.len() {
+                            selected += 1;
+                        }
+                        self.overlay = Overlay::GitLog { commits, selected };
+                    }
+                    KeyCode::PageUp => {
+                        selected = selected.saturating_sub(10);
+                        self.overlay = Overlay::GitLog { commits, selected };
+                    }
+                    KeyCode::PageDown => {
+                        selected = (selected + 10).min(commits.len().saturating_sub(1));
+                        self.overlay = Overlay::GitLog { commits, selected };
+                    }
+                    KeyCode::Enter => {
+                        let Some(commit) = commits.get(selected).cloned() else {
+                            self.overlay = Overlay::GitLog { commits, selected };
+                            return;
+                        };
+                        match self.repo_root() {
+                            Some(root) => {
+                                match crate::git::show_commit(&root, &commit.hash) {
+                                    Ok(text) => {
+                                        self.overlay = Overlay::GitDiff {
+                                            title: format!(
+                                                "{} — {}",
+                                                commit.short, commit.subject
+                                            ),
+                                            text: cap_chars(&text, 200_000),
+                                            scroll: 0,
+                                        };
+                                    }
+                                    Err(e) => {
+                                        self.set_status(format!("git show: {e}"));
+                                        self.overlay = Overlay::GitLog { commits, selected };
+                                    }
+                                }
+                            }
+                            None => {
+                                self.set_status("Not a git repository");
+                                self.overlay = Overlay::GitLog { commits, selected };
+                            }
+                        }
+                    }
+                    _ => {
+                        self.overlay = Overlay::GitLog { commits, selected };
+                    }
+                }
+                return;
+            }
             Overlay::Completion { items, mut selected } => {
                 let consumed = match key.code {
                     KeyCode::Esc => true,
@@ -1179,7 +1779,7 @@ impl App {
             KeyCode::Enter => {
                 if let Some(p) = state.selected_path().cloned() {
                     self.open_file(&p);
-                    self.focus = PaneFocus::Editor;
+                    self.focus = Focus::Editor;
                 }
                 true
             }
@@ -1259,6 +1859,8 @@ impl App {
                         let old = old.clone();
                         self.explorer_submit_rename(&old, &value)
                     }
+                    InputKind::GitCommit => self.git_commit_submit(&value),
+                    InputKind::CheckoutBranch => self.git_checkout_submit(&value),
                     InputKind::LspRename => {
                         match self.current_uri_pos() {
                             Some((uri, pos)) => {
@@ -1534,7 +2136,7 @@ impl App {
                         .buffer()
                         .line_col_to_offset(m.line_no, m.col);
                     self.active_editor_mut().place_cursor(off, false);
-                    self.focus = PaneFocus::Editor;
+                    self.focus = Focus::Editor;
                 }
                 true
             }
@@ -1565,6 +2167,9 @@ impl App {
                     }
                 }
                 ConfirmAction::DeletePath(p) => self.delete_path_now(&p),
+                ConfirmAction::GitDiscard { paths, include_staged } => {
+                    self.git_discard_execute(paths, include_staged)
+                }
             }
         }
         // n / N / Esc / anything else cancels (overlay already taken)
@@ -1596,13 +2201,30 @@ impl App {
                 self.new_untitled_tab();
                 true
             }
+            KeyCode::Char('`') if ctrl => {
+                self.toggle_bottom_panel(None);
+                true
+            }
+            KeyCode::Char('t') if alt => {
+                self.open_bottom(BottomTab::Terminal);
+                true
+            }
+            KeyCode::Char('g') if alt => {
+                self.open_bottom(BottomTab::Git);
+                true
+            }
+            KeyCode::F(8) => {
+                self.cycle_focus();
+                true
+            }
             KeyCode::F(6) => {
                 match self.focus {
-                    PaneFocus::Explorer => self.focus_editor(),
-                    PaneFocus::Editor => {
+                    Focus::Explorer => self.focus_editor(),
+                    Focus::Editor => {
                         self.sidebar_visible = true;
                         self.focus_explorer();
                     }
+                    Focus::Git | Focus::Terminal => self.focus_editor(),
                 }
                 true
             }
@@ -1634,12 +2256,20 @@ impl App {
     }
 
     fn dispatch_key(&mut self, key: KeyEvent) {
+        if self.focus == Focus::Terminal {
+            if !self.handle_terminal_escape(key) {
+                self.terminal_key(key);
+            }
+            return;
+        }
         if self.handle_global(key) {
             return;
         }
         match self.focus {
-            PaneFocus::Explorer => self.explorer_key(key),
-            PaneFocus::Editor => self.editor_key(key),
+            Focus::Explorer => self.explorer_key(key),
+            Focus::Editor => self.editor_key(key),
+            Focus::Git => self.git_key(key),
+            Focus::Terminal => self.terminal_key(key), // unreachable (handled above)
         }
     }
 
@@ -1693,7 +2323,7 @@ impl App {
             KeyCode::Enter => {
                 if let Some(p) = self.tree.toggle_or_open() {
                     self.open_file(&p);
-                    self.focus = PaneFocus::Editor;
+                    self.focus = Focus::Editor;
                 }
             }
             KeyCode::F(2) => {
@@ -1729,7 +2359,7 @@ impl App {
                 });
             }
             KeyCode::Char('r') if !ctrl => self.refresh_tree(),
-            KeyCode::Esc => self.focus = PaneFocus::Editor,
+            KeyCode::Esc => self.focus = Focus::Editor,
             _ => {}
         }
     }
@@ -2017,6 +2647,58 @@ impl App {
             }
             return;
         }
+        // bottom panel: close button, then Terminal/Git tabs
+        if self.bottom_open {
+            if let Some(r) = self.last_panel_close_rect {
+                if mouse.column >= r.x
+                    && mouse.column < r.x + r.width
+                    && mouse.row == r.y
+                {
+                    self.bottom_open = false;
+                    if matches!(self.focus, Focus::Git | Focus::Terminal) {
+                        self.focus = Focus::Editor;
+                    }
+                    return;
+                }
+            }
+            for (idx, r) in self.last_bottom_tab_rects.iter().enumerate() {
+                if mouse.column >= r.x && mouse.column < r.x + r.width && mouse.row == r.y {
+                    match idx {
+                        0 => self.open_bottom(BottomTab::Terminal),
+                        _ => self.open_bottom(BottomTab::Git),
+                    }
+                    return;
+                }
+            }
+            if self.bottom_tab == BottomTab::Git {
+                if let Some(area) = self.last_git_area {
+                    if mouse.column >= area.x
+                        && mouse.column < area.x + area.width
+                        && mouse.row >= area.y
+                        && mouse.row < area.y + area.height
+                    {
+                        self.focus = Focus::Git;
+                        let idx = self.last_git_start + (mouse.row - area.y) as usize;
+                        if idx < self.git.rows().len() {
+                            self.git.selected = idx;
+                        }
+                        return;
+                    }
+                }
+            }
+            if self.bottom_tab == BottomTab::Terminal {
+                if let Some(area) = self.last_term_area {
+                    if mouse.column >= area.x
+                        && mouse.column < area.x + area.width
+                        && mouse.row >= area.y
+                        && mouse.row < area.y + area.height
+                    {
+                        self.focus = Focus::Terminal;
+                        return;
+                    }
+                }
+            }
+        }
         // explorer sidebar
         if self.sidebar_visible {
             if let Some(area) = self.last_sidebar_area {
@@ -2025,14 +2707,14 @@ impl App {
                     && mouse.row > area.y
                     && mouse.row < area.y + area.height
                 {
-                    self.focus = PaneFocus::Explorer;
+                    self.focus = Focus::Explorer;
                     let row_in = (mouse.row - area.y - 1) as usize;
                     let idx = self.last_tree_start + row_in;
                     if idx < self.tree.visible().len() {
                         self.tree.selected = idx;
                         if let Some(p) = self.tree.toggle_or_open() {
                             self.open_file(&p);
-                            self.focus = PaneFocus::Editor;
+                            self.focus = Focus::Editor;
                         }
                     }
                     return;
@@ -2046,7 +2728,7 @@ impl App {
                 && mouse.row >= area.y
                 && mouse.row < area.y + area.height
             {
-                self.focus = PaneFocus::Editor;
+                self.focus = Focus::Editor;
                 let editor = self.active_editor_mut();
                 let line = editor.scroll_line + (mouse.row - area.y) as usize;
                 let disp = editor.scroll_col + (mouse.column - area.x) as usize;
@@ -2057,6 +2739,39 @@ impl App {
     }
 
     fn mouse_scroll(&mut self, mouse: MouseEvent, delta: i32) {
+        if self.bottom_open && self.bottom_tab == BottomTab::Git {
+            if let Some(area) = self.last_git_area {
+                if mouse.column >= area.x
+                    && mouse.column < area.x + area.width
+                    && mouse.row >= area.y
+                    && mouse.row < area.y + area.height
+                {
+                    self.git.move_selection(delta);
+                    return;
+                }
+            }
+        }
+        if self.bottom_open && self.bottom_tab == BottomTab::Terminal {
+            if let Some(area) = self.last_term_area {
+                if mouse.column >= area.x
+                    && mouse.column < area.x + area.width
+                    && mouse.row >= area.y
+                    && mouse.row < area.y + area.height
+                {
+                    self.focus = Focus::Terminal;
+                    if let Some(t) = self.term.as_mut() {
+                        let cur = t.scrollback();
+                        let target = if delta < 0 {
+                            cur + (-delta as usize)
+                        } else {
+                            cur.saturating_sub(delta as usize)
+                        };
+                        t.set_scrollback(target.min(t.scrollback_len()));
+                    }
+                    return;
+                }
+            }
+        }
         if self.sidebar_visible {
             if let Some(area) = self.last_sidebar_area {
                 if mouse.column >= area.x
@@ -2107,6 +2822,16 @@ pub fn resolve_explorer_target(parent: &Path, name: &str) -> Result<PathBuf, Str
         }
     }
     Ok(parent.join(p))
+}
+
+/// Truncate to `max` chars (diff/log payloads stay bounded).
+fn cap_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push_str("\n… (truncated)");
+    out
 }
 
 /// Apply char-range replacements (any order) to text, back to front.

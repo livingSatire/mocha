@@ -81,6 +81,7 @@ fn run(cli: Cli) -> io::Result<()> {
     let result = event_loop(&mut terminal, &mut app);
 
     app.shutdown_lsp();
+    app.shutdown_terminal();
     let _ = terminal.show_cursor();
     term::restore_terminal();
     let _ = disable_raw_mode();

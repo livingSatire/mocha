@@ -15,55 +15,94 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthChar;
 
-use crate::app::{App, Overlay, PaneFocus, SearchFocus, SearchScope};
+use crate::app::{App, BottomTab, Focus, Overlay, SearchFocus, SearchScope};
 use crate::editor::display_width_str;
+use crate::git::{GitRow, Section};
 use crate::lsp::{LspSeverity, position_to_offset};
 use crate::theme::Theme;
+
+/// Vertical layout slices. Pure so tiny terminals are testable:
+/// the editor always keeps at least one row whenever the frame has rows
+/// beyond the fixed bars.
+pub struct LayoutAreas {
+    pub tabs: Rect,
+    pub main: Rect,
+    pub bottom: Option<Rect>,
+    pub prompt: Option<Rect>,
+    pub status: Rect,
+    pub shortcuts: Rect,
+}
+
+pub fn layout_areas(area: Rect, panel_open: bool, panel_height: u16, input_open: bool) -> LayoutAreas {
+    let fixed = 3 + if input_open { 1 } else { 0 }; // tabs + status + shortcuts (+prompt)
+    let panel_h = if panel_open {
+        let desired = panel_height.clamp(4, 18);
+        let max_allowed = area.height.saturating_sub(fixed + 1);
+        desired.min(max_allowed.max(1))
+    } else {
+        0
+    };
+    let mut constraints: Vec<Constraint> = vec![Constraint::Length(1), Constraint::Min(0)];
+    if panel_open {
+        constraints.push(Constraint::Length(panel_h));
+    }
+    if input_open {
+        constraints.push(Constraint::Length(1));
+    }
+    constraints.push(Constraint::Length(1));
+    constraints.push(Constraint::Length(1));
+    let chunks = Layout::vertical(constraints).split(area);
+    let mut idx = 2usize;
+    let bottom = if panel_open {
+        let r = chunks[idx];
+        idx += 1;
+        Some(r)
+    } else {
+        None
+    };
+    let prompt = if input_open {
+        let r = chunks[idx];
+        idx += 1;
+        Some(r)
+    } else {
+        None
+    };
+    LayoutAreas {
+        tabs: chunks[0],
+        main: chunks[1],
+        bottom,
+        prompt,
+        status: chunks[idx],
+        shortcuts: chunks[idx + 1],
+    }
+}
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let theme = app.theme.clone();
     let area = frame.area();
     let input_open = matches!(app.overlay, Overlay::Input(_));
-    let constraints: &[Constraint] = if input_open {
-        &[
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
-        ]
-    } else {
-        &[
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(1),
-            Constraint::Length(1),
-        ]
-    };
-    let chunks = Layout::vertical(constraints).split(area);
-    let (tab_area, main_area, status_area, shortcut_area) = if input_open {
-        (chunks[0], chunks[1], chunks[3], chunks[4])
-    } else {
-        (chunks[0], chunks[1], chunks[2], chunks[3])
-    };
+    let areas = layout_areas(area, app.bottom_open, app.panel_height, input_open);
 
-    draw_tabbar(frame, tab_area, app, &theme);
+    draw_tabbar(frame, areas.tabs, app, &theme);
 
-    let show_sidebar = app.sidebar_visible && main_area.width >= 56;
+    let show_sidebar = app.sidebar_visible && areas.main.width >= 56;
     let editor_area = if show_sidebar {
         let parts = Layout::horizontal([Constraint::Length(28), Constraint::Min(0)])
-            .split(main_area);
+            .split(areas.main);
         draw_sidebar(frame, parts[0], app, &theme);
         parts[1]
     } else {
-        main_area
+        areas.main
     };
     draw_editor(frame, editor_area, app, &theme);
-    draw_statusbar(frame, status_area, app, &theme);
-    if input_open {
-        draw_input_prompt(frame, chunks[2], app, &theme);
+    if let Some(bottom) = areas.bottom {
+        draw_bottom_panel(frame, bottom, app, &theme);
     }
-    draw_shortcuts(frame, shortcut_area, app, &theme);
+    if let Some(prompt) = areas.prompt {
+        draw_input_prompt(frame, prompt, app, &theme);
+    }
+    draw_statusbar(frame, areas.status, app, &theme);
+    draw_shortcuts(frame, areas.shortcuts, app, &theme);
     draw_overlay(frame, area, app, &theme);
 }
 
@@ -152,7 +191,7 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
         }
         lines.push(Line::from(Span::styled(label, style)));
     }
-    let border_color = if app.focus == PaneFocus::Explorer {
+    let border_color = if app.focus == Focus::Explorer {
         theme.cursor_color()
     } else {
         theme.border_color()
@@ -164,6 +203,261 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
         .border_style(Style::default().fg(border_color))
         .style(Style::default().bg(theme.sidebar_bg()).fg(theme.text));
     frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+fn draw_bottom_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+    if area.height < 2 || area.width < 8 {
+        // too small to render meaningfully; still record no areas
+        app.last_bottom_tab_rects.clear();
+        app.last_panel_close_rect = None;
+        return;
+    }
+    let border_color = if matches!(app.focus, Focus::Git | Focus::Terminal) {
+        theme.cursor_color()
+    } else {
+        theme.border_color()
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(border_color));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let parts = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(inner);
+    let (header, content) = (parts[0], parts[1]);
+
+    // header: Terminal / Git tabs on the left, branch info + close on right
+    let term_label = " Terminal ";
+    let git_label = " Git ";
+    let tab_style = |active: bool, theme: &Theme| {
+        if active {
+            Style::default().fg(theme.cursor_color()).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.secondary_text())
+        }
+    };
+    let term_w = display_width_str(term_label, 0, 4) as u16;
+    let git_w = display_width_str(git_label, 0, 4) as u16;
+    app.last_bottom_tab_rects = vec![
+        Rect::new(header.x, header.y, term_w.min(header.width), 1),
+        Rect::new(
+            header.x + term_w,
+            header.y,
+            git_w.min(header.width.saturating_sub(term_w)),
+            1,
+        ),
+    ];
+    let close_x = header.x + header.width.saturating_sub(1);
+    app.last_panel_close_rect = Some(Rect::new(close_x, header.y, 1, 1));
+    let mut header_spans = vec![
+        Span::styled(term_label, tab_style(app.bottom_tab == BottomTab::Terminal, theme)),
+        Span::styled(git_label, tab_style(app.bottom_tab == BottomTab::Git, theme)),
+    ];
+    let right_text = match app.bottom_tab {
+        BottomTab::Git => match (&app.git.error, &app.git.status) {
+            (Some(_), None) => "not a repository".to_string(),
+            (_, Some(s)) => {
+                let mut t = s
+                    .branch
+                    .clone()
+                    .unwrap_or_else(|| "(detached HEAD)".to_string());
+                if s.ahead > 0 {
+                    t.push_str(&format!(" ↑{}", s.ahead));
+                }
+                if s.behind > 0 {
+                    t.push_str(&format!(" ↓{}", s.behind));
+                }
+                t
+            }
+            _ => String::new(),
+        },
+        BottomTab::Terminal => match &app.term {
+            Some(t) => t.shell_name.clone(),
+            None => "shell".to_string(),
+        },
+    };
+    let used = term_w + git_w;
+    let right_w = display_width_str(&right_text, 0, 4) as u16;
+    if header.width > used + right_w + 2 {
+        let pad = header.width - used - right_w - 1;
+        header_spans.push(Span::raw(" ".repeat(pad as usize)));
+        header_spans.push(Span::styled(
+            right_text,
+            Style::default().fg(theme.secondary_text()),
+        ));
+        header_spans.push(Span::raw(" "));
+    }
+    frame.render_widget(Paragraph::new(Line::from(header_spans)), header);
+
+    match app.bottom_tab {
+        BottomTab::Git => draw_git_panel(frame, content, app, theme),
+        BottomTab::Terminal => draw_terminal_panel(frame, content, app, theme),
+    }
+}
+
+fn draw_git_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+    app.last_git_area = Some(area);
+    if area.height == 0 {
+        return;
+    }
+    if app.git.status.is_none() {
+        let msg = app
+            .git
+            .error
+            .clone()
+            .unwrap_or_else(|| "Not a git repository".to_string());
+        let lines = vec![
+            Line::from(Span::styled(msg, Style::default().fg(theme.warning_color()))),
+            Line::from(Span::styled(
+                "Tip: run `git init` in the integrated terminal (Alt+T).",
+                Style::default().fg(theme.comment_color()),
+            )),
+        ];
+        frame.render_widget(Paragraph::new(lines), area);
+        app.last_git_start = 0;
+        return;
+    }
+    let rows_data: Vec<(GitRow, Option<(String, String)>)> = {
+        let rows = app.git.rows();
+        let status = app.git.status.as_ref().unwrap();
+        rows.iter()
+            .map(|r| {
+                let info = match r {
+                    GitRow::Entry { section, path } => {
+                        let list = match section {
+                            Section::Staged => &status.staged,
+                            Section::Unstaged => &status.unstaged,
+                            Section::Untracked => &status.untracked,
+                        };
+                        list.iter()
+                            .find(|e| &e.path == path)
+                            .map(|e| (e.code.clone(), e.display_path()))
+                    }
+                    _ => None,
+                };
+                (r.clone(), info)
+            })
+            .collect()
+    };
+    if rows_data.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "Working tree clean",
+                Style::default().fg(theme.green),
+            ))),
+            area,
+        );
+        app.last_git_start = 0;
+        return;
+    }
+    let visible = area.height as usize;
+    if app.git.selected < app.git.scroll {
+        app.git.scroll = app.git.selected;
+    } else if visible > 0 && app.git.selected >= app.git.scroll + visible {
+        app.git.scroll = app.git.selected + 1 - visible;
+    }
+    let start = app.git.scroll.min(rows_data.len().saturating_sub(1));
+    app.last_git_start = start;
+    let mut lines: Vec<Line> = Vec::with_capacity(visible);
+    for (i, (row, info)) in rows_data.iter().enumerate().skip(start).take(visible) {
+        let selected = i == app.git.selected;
+        let line = match row {
+            GitRow::StagedHeader(n) => Line::from(Span::styled(
+                format!("Staged changes ({n})"),
+                Style::default().fg(theme.secondary_text()).add_modifier(Modifier::BOLD),
+            )),
+            GitRow::UnstagedHeader(n) => Line::from(Span::styled(
+                format!("Changes ({n})"),
+                Style::default().fg(theme.secondary_text()).add_modifier(Modifier::BOLD),
+            )),
+            GitRow::UntrackedHeader(n) => Line::from(Span::styled(
+                format!("Untracked ({n})"),
+                Style::default().fg(theme.secondary_text()).add_modifier(Modifier::BOLD),
+            )),
+            GitRow::Entry { section, .. } => {
+                let (code, label) = info.clone().unwrap_or_default();
+                let code_style = match section {
+                    Section::Staged => Style::default().fg(theme.green),
+                    Section::Unstaged => Style::default().fg(theme.yellow),
+                    Section::Untracked => Style::default().fg(theme.comment_color()),
+                };
+                let text_style = if selected {
+                    Style::default().fg(theme.text).bg(theme.selection_bg()).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.text)
+                };
+                Line::from(vec![
+                    Span::styled(format!("  {code} "), if selected { text_style } else { code_style }),
+                    Span::styled(label, text_style),
+                ])
+            }
+        };
+        lines.push(line);
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn draw_terminal_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+    app.last_term_area = Some(area);
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    app.ensure_terminal(area.width, area.height);
+    if let Some(err) = &app.term_error {
+        let lines = vec![
+            Line::from(Span::styled(format!("Terminal unavailable: {err}"), Style::default().fg(theme.error_color()))),
+            Line::from(Span::styled("Press Alt+T to retry after fixing $SHELL.", Style::default().fg(theme.comment_color()))),
+        ];
+        frame.render_widget(Paragraph::new(lines), area);
+        return;
+    }
+    let Some(term) = app.term.as_ref() else {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled("Starting terminal…", Style::default().fg(theme.comment_color())))),
+            area,
+        );
+        return;
+    };
+    let mut lines = term.screen_lines();
+    let exited_msg = term.exited.clone();
+    if let Some(msg) = &exited_msg {
+        let status_line = format!(" [{msg} — press Enter or r to restart] ");
+        let w = area.width as usize;
+        let padded = format!("{status_line:<w$}");
+        if lines.len() >= area.height as usize && !lines.is_empty() {
+            lines.truncate(lines.len() - 1);
+        }
+        lines.push(Line::from(Span::styled(
+            padded,
+            Style::default().fg(theme.warning_color()),
+        )));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+    if app.focus == Focus::Terminal && exited_msg.is_none() {
+        let (col, row) = term.cursor_position();
+        if col < area.width && row < area.height {
+            frame.set_cursor_position((area.x + col, area.y + row));
+        }
+    }
+}
+
+/// Colourised diff lines: `+` green, `-` red, `@@` sapphire, headers dim.
+pub fn diff_lines(text: &str) -> Vec<Line<'static>> {
+    text.lines()
+        .map(|l| {
+            let style = if l.starts_with('+') && !l.starts_with("+++") {
+                Style::default().fg(Color::Rgb(0xa6, 0xe3, 0xa1))
+            } else if l.starts_with('-') && !l.starts_with("---") {
+                Style::default().fg(Color::Rgb(0xf3, 0x8b, 0xa8))
+            } else if l.starts_with("@@") {
+                Style::default().fg(Color::Rgb(0x74, 0xc7, 0xec))
+            } else if l.starts_with("diff ") || l.starts_with("index ") || l.starts_with("+++") || l.starts_with("---") {
+                Style::default().fg(Color::Rgb(0xa6, 0xad, 0xc8))
+            } else {
+                Style::default().fg(Color::Rgb(0xcd, 0xd6, 0xf4))
+            };
+            Line::from(Span::styled(l.to_string(), style))
+        })
+        .collect()
 }
 
 struct EditorSnapshot {
@@ -179,7 +473,7 @@ struct EditorSnapshot {
 }
 
 fn draw_editor(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
-    let border_color = if app.focus == PaneFocus::Editor {
+    let border_color = if app.focus == Focus::Editor {
         theme.cursor_color()
     } else {
         theme.border_color()
@@ -480,6 +774,23 @@ fn draw_statusbar(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
             }),
         ));
     }
+    if let Some(status) = &app.git.status {
+        let mut seg = format!(
+            "  ⎇ {}",
+            status.branch.clone().unwrap_or_else(|| "detached".to_string())
+        );
+        if status.ahead > 0 {
+            seg.push_str(&format!(" ↑{}", status.ahead));
+        }
+        if status.behind > 0 {
+            seg.push_str(&format!(" ↓{}", status.behind));
+        }
+        let dirty = status.total_changes();
+        if dirty > 0 {
+            seg.push_str(&format!(" ●{dirty}"));
+        }
+        spans.push(Span::styled(seg, Style::default().fg(theme.secondary_text())));
+    }
     spans.push(Span::styled(
         format!("  {}", lsp_label.0),
         Style::default().fg(lsp_label.1),
@@ -500,15 +811,25 @@ fn draw_shortcuts(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         Overlay::Completion { .. } => "↑↓ Choose   Enter Insert   Esc Cancel",
         Overlay::Hover { .. } => "Esc Close   ↑↓ Move",
         Overlay::Help => "Esc Close",
+        Overlay::GitDiff { .. } => "↑↓ Scroll   PgUp/PgDn Page   Esc Close",
+        Overlay::GitLog { .. } => "↑↓ Choose   Enter Show commit diff   Esc Close",
         Overlay::Input(_) => "Enter Confirm   ^G Cancel   Ctrl+U Clear",
         Overlay::None => match app.focus {
-            PaneFocus::Editor => {
+            Focus::Editor => {
                 "^S Save   ^Q Quit   ^P Open file   ^B Explorer   ^N New tab   \
-                 ^F Find   ^R Replace   ^K Cut line   ^G Help   F6 Explorer focus"
+                 ^F Find   ^R Replace   ^K Cut line   ^G Help   ^` Panel   F8 Focus"
             }
-            PaneFocus::Explorer => {
+            Focus::Explorer => {
                 "↑↓ Move   Enter Open   → Expand   ← Collapse   n New file   \
                  N New folder   F2 Rename   Del Delete   r Refresh   F6 Editor"
+            }
+            Focus::Git => {
+                "↑↓ Move   Enter Open   Space/s Stage   u Unstage   a Stage all   \
+                 d Diff   c Commit   x Discard   l Log   b Branch   r Refresh   Esc Editor"
+            }
+            Focus::Terminal => {
+                "Terminal: keys go to shell   ^C Interrupt   ^` Hide panel   \
+                 Alt+G Git panel   F8 Cycle focus   F6 Editor"
             }
         },
     };
@@ -565,6 +886,51 @@ fn popup_block(title: &str, theme: &Theme) -> Block<'static> {
 fn draw_overlay(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     match &app.overlay {
         Overlay::None | Overlay::Input(_) => {}
+        Overlay::GitDiff { title, text, scroll } => {
+            let rect = centered(area, 86, 82);
+            frame.render_widget(Clear, rect);
+            let block = popup_block(title, theme);
+            let inner = block.inner(rect);
+            frame.render_widget(block, rect);
+            let all = diff_lines(text);
+            let visible: Vec<Line> = all
+                .into_iter()
+                .skip(*scroll)
+                .take(inner.height as usize)
+                .collect();
+            frame.render_widget(Paragraph::new(visible), inner);
+        }
+        Overlay::GitLog { commits, selected } => {
+            let rect = centered(area, 72, 62);
+            frame.render_widget(Clear, rect);
+            let block = popup_block("Git Log — Enter shows diff", theme);
+            let inner = block.inner(rect);
+            frame.render_widget(block, rect);
+            let rows = inner.height as usize;
+            let start = if *selected >= rows && rows > 0 {
+                *selected + 1 - rows
+            } else {
+                0
+            };
+            let lines: Vec<Line> = commits
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(rows)
+                .map(|(i, c)| {
+                    let style = if i == *selected {
+                        Style::default().fg(theme.text).bg(theme.selection_bg())
+                    } else {
+                        Style::default().fg(theme.secondary_text())
+                    };
+                    Line::from(Span::styled(
+                        format!("{}  {}", c.short, c.subject),
+                        style,
+                    ))
+                })
+                .collect();
+            frame.render_widget(Paragraph::new(lines), inner);
+        }
         Overlay::Finder(state) => {
             let rect = centered(area, 64, 40);
             frame.render_widget(Clear, rect);
@@ -840,6 +1206,51 @@ LSP (rust-analyzer, when running — see status bar)
   Ctrl+Space ......... Completion
   F2 ................. Rename symbol (project-wide, undoable in open files)
 
-Mouse: click tabs/explorer/editor, Shift+click extends selection,
+Bottom panel — Git (Alt+G) and integrated Terminal (Alt+T or ^`):
+  ^` ................. Show/hide bottom panel    F8 cycle pane focus
+  Git: Space/s stage, u unstage, a stage all, d diff, c commit,
+       x discard (asks), l log, b checkout branch, r refresh
+  Terminal: every key goes to your shell ($SHELL in a real PTY);
+       ^C interrupts, ^` hides the panel, Alt+G jumps to Git.
+       If the shell exits, Enter or r restarts it.
+
+Mouse: click tabs/explorer/editor/panel, Shift+click extends selection,
 wheel scrolls. ^B toggles the explorer at any time.
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_keeps_editor_on_tiny_terminal() {
+        for (w, h) in [(40u16, 10u16), (20, 6), (120, 40)] {
+            let area = Rect::new(0, 0, w, h);
+            let l = layout_areas(area, true, 12, false);
+            assert!(l.main.height >= 1, "main collapsed at {w}x{h}");
+            assert!(l.bottom.is_some());
+            // slices must tile without overflow: last row ends at h
+            assert_eq!(l.shortcuts.y + l.shortcuts.height, h, "at {w}x{h}");
+        }
+        // absurd 10x4: must still tile without panicking (main may be 0)
+        let l = layout_areas(Rect::new(0, 0, 10, 4), true, 12, false);
+        assert_eq!(l.shortcuts.y + l.shortcuts.height, 4);
+    }
+
+    #[test]
+    fn layout_without_panel_has_no_bottom() {
+        let l = layout_areas(Rect::new(0, 0, 80, 24), false, 12, true);
+        assert!(l.bottom.is_none());
+        assert!(l.prompt.is_some());
+        assert_eq!(l.shortcuts.y, 23);
+    }
+
+    #[test]
+    fn diff_line_colours() {
+        let lines = diff_lines("+added\n-removed\n@@ hunk @@\n context\ndiff --git a b");
+        let fg = |i: usize| lines[i].spans[0].style.fg;
+        assert_eq!(fg(0), Some(Color::Rgb(0xa6, 0xe3, 0xa1)));
+        assert_eq!(fg(1), Some(Color::Rgb(0xf3, 0x8b, 0xa8)));
+        assert_eq!(fg(2), Some(Color::Rgb(0x74, 0xc7, 0xec)));
+    }
+}

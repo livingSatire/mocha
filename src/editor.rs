@@ -141,6 +141,24 @@ impl Editor {
         self.buffer.save_as(path)
     }
 
+    /// Reload content from disk (after git discard/checkout), preserving
+    /// viewport/cursor position as far as possible and clearing history.
+    pub fn reload_from_disk(&mut self) -> io::Result<()> {
+        let path = self
+            .path()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "untitled"))?
+            .to_path_buf();
+        let cursor = self.cursor.offset;
+        self.buffer = Buffer::open(&path)?;
+        self.history = History::new();
+        self.cursor = Cursor::new(cursor.min(self.buffer.len_chars()));
+        self.version += 1;
+        self.last_edit_at = Instant::now();
+        self.goal_display_col = None;
+        self.ensure_cursor_visible();
+        Ok(())
+    }
+
     // ----- display-column helpers -----
 
     pub fn display_col_of_offset(&self, offset: usize) -> usize {

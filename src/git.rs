@@ -50,7 +50,7 @@ impl GitStatus {
     }
 
     pub fn has_staged_copy(&self, path: &Path) -> bool {
-        self.staged.iter().any(|e| &e.path == path)
+        self.staged.iter().any(|e| e.path == path)
     }
 }
 
@@ -471,10 +471,6 @@ impl GitState {
         }
     }
 
-    pub fn selected_path(&self) -> Option<PathBuf> {
-        self.selected_entry().map(|(_, e)| e.path)
-    }
-
     pub fn move_selection(&mut self, delta: i32) {
         let len = self.rows().len();
         if len == 0 {
@@ -510,7 +506,7 @@ mod tests {
         assert_eq!(s.unstaged.len(), 2); // unstaged.rs, both.rs
         assert_eq!(s.untracked.len(), 1);
         assert_eq!(s.untracked[0].path, PathBuf::from("new file.txt"));
-        let ren = s.staged.iter().find(|e| e.path == PathBuf::from("renamed.rs")).unwrap();
+        let ren = s.staged.iter().find(|e| e.path == *Path::new("renamed.rs")).unwrap();
         assert_eq!(ren.orig_path, Some(PathBuf::from("old.rs")));
     }
 
