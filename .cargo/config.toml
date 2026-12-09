@@ -1,0 +1,7 @@
+[alias]
+# Installs target/release/mocha to ~/.local/bin/mocha (cargo --root appends /bin).
+# Cargo aliases are not run through a shell, so "~" is not expanded; the
+# absolute home path of the scaffolding machine is used here. On any other
+# machine, adjust the path below or run the command from the README:
+#   cargo install --path . --root ~/.local
+install-local = "install --path . --root /home/robert/.local"
