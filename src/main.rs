@@ -8,6 +8,7 @@ mod filetree;
 mod finder;
 mod highlight;
 mod history;
+mod lsp;
 mod search;
 mod term;
 mod theme;
