@@ -1193,6 +1193,7 @@ Editing (nano-style: ^ means hold Ctrl; this list is also in the bar below)
   ^U or ^V ........... Paste
   ^Z / ^Y ............ Undo / redo
   ^A / ^E ............ Line start / line end    Alt+A select all
+  Alt+L .............. Go to line (:col)        Alt+S save all named tabs
   Arrows/Home/End .... Move    Ctrl+Arrows word jump    Shift extend
   ^G or F1 ........... This help
 

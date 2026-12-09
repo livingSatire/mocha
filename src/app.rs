@@ -103,6 +103,7 @@ pub enum InputKind {
     LspRename,
     GitCommit,
     CheckoutBranch,
+    GotoLine,
 }
 
 #[derive(Debug, Clone)]
@@ -121,6 +122,7 @@ impl InputState {
             InputKind::LspRename => "Rename symbol to",
             InputKind::GitCommit => "Commit message",
             InputKind::CheckoutBranch => "Checkout branch",
+            InputKind::GotoLine => "Go to line (:col)",
         }
     }
 }
@@ -204,6 +206,7 @@ pub struct App {
     pub last_git_start: usize,
     pub last_term_area: Option<Rect>,
     last_click: Option<(Instant, u16, u16)>,
+    pub recent_files: Vec<PathBuf>,
 }
 
 impl App {
@@ -258,6 +261,7 @@ impl App {
             status_until: Some(Instant::now() + Duration::from_secs(10)),
             clipboard: Clipboard::new(),
             should_quit: false,
+            recent_files: load_recent_files(&state_dir),
             state_dir,
             highlighter: Highlighter::new(),
             hl_cache: None,
@@ -358,6 +362,7 @@ impl App {
     /// Returns true when an autosave backup was recovered.
     pub fn open_file(&mut self, path: &Path) -> bool {
         let abs = backup::absolute_lexical(path);
+        self.record_recent(&abs);
         if let Some(idx) = self.tab_index_for_path(&abs) {
             self.activate_tab(idx);
             return false;
@@ -954,6 +959,96 @@ impl App {
             KeyCode::Char('t') if alt => true, // already in terminal
             _ => false,
         }
+    }
+
+    fn record_recent(&mut self, path: &Path) {
+        let abs = backup::absolute_lexical(path);
+        self.recent_files.retain(|p| p != &abs);
+        self.recent_files.insert(0, abs);
+        self.recent_files.truncate(20);
+        write_recent_files(&self.state_dir.clone(), &self.recent_files.clone());
+    }
+
+    /// Save every tab that has a path; untitled tabs are skipped and counted.
+    pub fn save_all(&mut self) {
+        let mut saved = 0usize;
+        let mut skipped = 0usize;
+        let mut first_err: Option<String> = None;
+        for idx in 0..self.tabs.len() {
+            if self.tabs[idx].path().is_none() {
+                skipped += 1;
+                continue;
+            }
+            self.flush_lsp(idx);
+            match self.tabs[idx].editor.save() {
+                Ok(()) => {
+                    saved += 1;
+                    let p = self.tabs[idx].path().unwrap().to_path_buf();
+                    backup::clear_backup(&self.state_dir, &p);
+                    if let Some(client) = &self.lsp {
+                        client.did_save(&lsp::uri_from_path(&p));
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e.to_string());
+                    }
+                }
+            }
+        }
+        match first_err {
+            Some(e) => self.set_status(format!("Save all: {saved} saved, then failed: {e}")),
+            None if saved == 0 && skipped > 0 => {
+                self.set_status("Save all: no named files (untitled tabs skipped)")
+            }
+            None => {
+                let suffix = if skipped > 0 {
+                    format!(" ({skipped} untitled skipped)")
+                } else {
+                    String::new()
+                };
+                self.set_status(format!("Saved all ({saved} file(s)){suffix}"));
+            }
+        }
+    }
+
+    /// Parse `line`, `line:col`, or `:col` (1-based) and move the cursor there.
+    pub fn goto_line_submit(&mut self, input: &str) -> Result<(), String> {
+        let s = input.trim();
+        if s.is_empty() {
+            return Err("enter a line number".to_string());
+        }
+        let current_line = self.active_editor().cursor_line_col().0 + 1;
+        let (line_part, col_part) = match s.split_once(':') {
+            Some((a, b)) => (a.trim(), Some(b.trim())),
+            None => (s, None),
+        };
+        let line_no: usize = if line_part.is_empty() {
+            current_line
+        } else {
+            line_part
+                .parse()
+                .map_err(|_| format!("invalid line number '{line_part}'"))?
+        };
+        if line_no == 0 {
+            return Err("line numbers start at 1".to_string());
+        }
+        let col_no: usize = match col_part {
+            Some("") | None => 1,
+            Some(c) => c
+                .parse()
+                .map_err(|_| format!("invalid column '{c}'"))?,
+        };
+        if col_no == 0 {
+            return Err("columns start at 1".to_string());
+        }
+        let editor = self.active_editor_mut();
+        let off = editor
+            .buffer()
+            .line_col_to_offset(line_no - 1, col_no - 1);
+        editor.place_cursor(off, false);
+        self.focus = Focus::Editor;
+        Ok(())
     }
 
     // ----- save / quit -----
@@ -1860,6 +1955,7 @@ impl App {
                         let old = old.clone();
                         self.explorer_submit_rename(&old, &value)
                     }
+                    InputKind::GotoLine => self.goto_line_submit(&value),
                     InputKind::GitCommit => self.git_commit_submit(&value),
                     InputKind::CheckoutBranch => self.git_checkout_submit(&value),
                     InputKind::LspRename => {
@@ -2194,8 +2290,14 @@ impl App {
                 true
             }
             KeyCode::Char('p') if ctrl => {
-                self.overlay =
-                    Overlay::Finder(FinderState::new(&self.project_root.clone()));
+                self.overlay = Overlay::Finder(FinderState::new_with_recent(
+                    &self.project_root.clone(),
+                    &self.recent_files.clone(),
+                ));
+                true
+            }
+            KeyCode::Char('s') if alt => {
+                self.save_all();
                 true
             }
             KeyCode::Char('n') if ctrl => {
@@ -2426,6 +2528,13 @@ impl App {
                     }
                 } else if alt {
                     match lc {
+                        'l' => {
+                            let cur = self.active_editor().cursor_line_col().0 + 1;
+                            self.overlay = Overlay::Input(InputState {
+                                kind: InputKind::GotoLine,
+                                value: format!("{cur}:"),
+                            });
+                        }
                         'h' => self.request_hover(),
                         'a' => self.active_editor_mut().select_all(),
                         'w' => self.close_active_tab(),
@@ -2865,6 +2974,28 @@ pub fn resolve_explorer_target(parent: &Path, name: &str) -> Result<PathBuf, Str
     Ok(parent.join(p))
 }
 
+fn load_recent_files(state_dir: &Path) -> Vec<PathBuf> {
+    match std::fs::read_to_string(state_dir.join("recent.txt")) {
+        Ok(text) => text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .take(20)
+            .map(PathBuf::from)
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn write_recent_files(state_dir: &Path, recent: &[PathBuf]) {
+    let mut out = String::new();
+    for p in recent {
+        out.push_str(&p.display().to_string());
+        out.push('\n');
+    }
+    let _ = std::fs::write(state_dir.join("recent.txt"), out);
+}
+
 /// Truncate to `max` chars (diff/log payloads stay bounded).
 fn cap_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
@@ -2925,6 +3056,37 @@ mod tests {
         app.open_file(&p);
         assert_eq!(app.tabs.len(), 2);
         assert_eq!(app.active, 0);
+        assert_eq!(
+            app.recent_files[0].file_name().unwrap(),
+            "a.txt",
+            "reopened file becomes most recent"
+        );
+    }
+
+    #[test]
+    fn goto_line_moves_cursor() {
+        let mut app = test_app("goto");
+        app.goto_line_submit("1:3").unwrap();
+        assert_eq!(app.active_editor().cursor_offset(), 2);
+        app.goto_line_submit("99").unwrap();
+        assert_eq!(app.active_editor().cursor_line_col().0, 1); // clamped to last line
+        assert!(app.goto_line_submit("0").is_err());
+        assert!(app.goto_line_submit("x").is_err());
+    }
+
+    #[test]
+    fn save_all_writes_every_named_tab() {
+        let mut app = test_app("saveall");
+        app.active_editor_mut().insert_char('X');
+        app.activate_tab(1);
+        app.active_editor_mut().insert_char('Y');
+        app.save_all();
+        assert!(!app.tabs[0].is_dirty());
+        assert!(!app.tabs[1].is_dirty());
+        let a = std::fs::read_to_string(app.tabs[0].path().unwrap()).unwrap();
+        let b = std::fs::read_to_string(app.tabs[1].path().unwrap()).unwrap();
+        assert!(a.starts_with('X'), "{a:?}");
+        assert!(b.starts_with('Y'), "{b:?}");
     }
 
     #[test]

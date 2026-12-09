@@ -96,11 +96,24 @@ pub struct FinderState {
 }
 
 impl FinderState {
-    pub fn new(root: &Path) -> Self {
+    /// Initial (empty-query) listing starts with recently opened files,
+    /// followed by the remaining project files in path order.
+    pub fn new_with_recent(root: &Path, recent: &[PathBuf]) -> Self {
         let all = collect_files(root);
+        let mut items: Vec<PathBuf> = Vec::new();
+        for p in recent {
+            if all.contains(p) && !items.contains(p) {
+                items.push(p.clone());
+            }
+        }
+        for p in &all {
+            if !items.contains(p) {
+                items.push(p.clone());
+            }
+        }
         Self {
             query: String::new(),
-            items: all.clone(),
+            items,
             selected: 0,
             all,
         }
@@ -184,6 +197,24 @@ mod tests {
     }
 
     #[test]
+    fn recent_files_come_first() {
+        let root =
+            std::env::temp_dir().join(format!("mocha-finder3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "").unwrap();
+        std::fs::write(root.join("b.txt"), "").unwrap();
+        let f = FinderState::new_with_recent(&root, &[root.join("b.txt")]);
+        assert_eq!(
+            f.items[0].file_name().unwrap(),
+            "b.txt",
+            "recent file listed first"
+        );
+        assert_eq!(f.items.len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn finder_state_filters() {
         let root =
             std::env::temp_dir().join(format!("mocha-finder2-{}", std::process::id()));
@@ -191,7 +222,7 @@ mod tests {
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src/main.rs"), "").unwrap();
         std::fs::write(root.join("notes.md"), "").unwrap();
-        let mut f = FinderState::new(&root);
+        let mut f = FinderState::new_with_recent(&root, &[]);
         assert_eq!(f.items.len(), 2);
         f.set_query("notes");
         assert_eq!(f.items.len(), 1);
