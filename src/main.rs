@@ -19,6 +19,7 @@ mod history;
 mod lsp;
 mod search;
 mod term;
+mod terminal;
 mod theme;
 mod ui;
 
