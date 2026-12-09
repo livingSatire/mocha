@@ -114,6 +114,30 @@ One entry per milestone. Format follows Keep a Changelog loosely.
   from a plain backtick without the kitty keyboard protocol, so the
   toggle is `Alt+\`` (Ctrl+` also accepted where reported).
 
+### Editor additions
+- Mouse drag in the editor extends the selection; double-click selects
+  the word/whitespace/punctuation run under the cursor.
+- Go-to-line prompt (`Alt+L`, `line` or `line:col`), Save All for named
+  tabs (`Alt+S`, untitled tabs counted and skipped).
+- Finder opens with recently opened files first (persisted in the state
+  directory, capped at 20).
+
+### Bottom-panel additions
+- **Problems** tab (`Alt+O`): all LSP diagnostics sorted by path and
+  position, severity-coloured, Enter/click jumps to the location.
+- **TODO** tab (`Alt+Y`): workspace scan for `TODO|FIXME|HACK|XXX`
+  markers with jump-to-marker; rescans on open if stale and on `r`.
+
+### Command palette
+- `Alt+P` fuzzy palette over every editor/panel/LSP action, showing each
+  action's shortcut; Enter runs the selection.
+
+### Cleanup
+- Comments rewritten to describe behaviour (what each piece does).
+- `cargo fmt` applied; git output handling deduplicated; mutex locks
+  tolerate poisoning; remaining non-test `unwrap()`s are invariant
+  guarded or replaced.
+
 ### TODO (parked, not in this batch)
 - **rust-analyzer verification against a real server** (the client is
   proven against a fake JSON-RPC server; install rust-analyzer and run

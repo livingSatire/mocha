@@ -105,10 +105,7 @@ pub fn next_match_index(matches: &[TextMatch], from: usize) -> Option<usize> {
     if matches.is_empty() {
         return None;
     }
-    matches
-        .iter()
-        .position(|m| m.end > from)
-        .or(Some(0))
+    matches.iter().position(|m| m.end > from).or(Some(0))
 }
 
 /// Index of the previous match strictly before `from`, wrapping.

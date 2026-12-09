@@ -130,10 +130,8 @@ pub fn load_from(path: &Path) -> Result<Config, String> {
         return Ok(Config::default());
     }
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    toml::from_str(&text).map_err(|e| format!(
-        "could not parse {} ({e}); using defaults",
-        path.display()
-    ))
+    toml::from_str(&text)
+        .map_err(|e| format!("could not parse {} ({e}); using defaults", path.display()))
 }
 
 /// Create `$XDG_STATE_HOME/mocha/` and its `backups/` subdirectory.
@@ -174,10 +172,7 @@ mod tests {
 
     #[test]
     fn valid_file_parses() {
-        let p = std::env::temp_dir().join(format!(
-            "mocha-test-{}.toml",
-            std::process::id()
-        ));
+        let p = std::env::temp_dir().join(format!("mocha-test-{}.toml", std::process::id()));
         std::fs::write(
             &p,
             "[theme]\nmauve = \"#ff0000\"\n[lsp]\nserver_path = \"/opt/ra\"\n[editor]\ntab_width = 8\n",
@@ -192,8 +187,7 @@ mod tests {
 
     #[test]
     fn malformed_file_errors() {
-        let p =
-            std::env::temp_dir().join(format!("mocha-test-bad-{}.toml", std::process::id()));
+        let p = std::env::temp_dir().join(format!("mocha-test-bad-{}.toml", std::process::id()));
         std::fs::write(&p, "this is = = not toml").unwrap();
         assert!(load_from(&p).is_err());
         let _ = std::fs::remove_file(&p);

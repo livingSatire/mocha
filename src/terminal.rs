@@ -22,6 +22,10 @@ pub fn default_shell() -> String {
         .unwrap_or_else(|| "/bin/sh".to_string())
 }
 
+fn nz(v: u16) -> NonZeroU16 {
+    NonZeroU16::new(v.max(1)).unwrap_or(NonZeroU16::MIN)
+}
+
 pub struct TerminalPanel {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
@@ -89,11 +93,7 @@ impl TerminalPanel {
             master: pair.master,
             writer,
             child,
-            parser: Parser::new(
-                NonZeroU16::new(rows).unwrap(),
-                NonZeroU16::new(cols).unwrap(),
-                1000,
-            ),
+            parser: Parser::new(nz(rows), nz(cols), 1000),
             events: rx,
             cols,
             rows,
@@ -151,10 +151,7 @@ impl TerminalPanel {
             pixel_width: 0,
             pixel_height: 0,
         });
-        self.parser.set_size(
-            NonZeroU16::new(rows).unwrap(),
-            NonZeroU16::new(cols).unwrap(),
-        );
+        self.parser.set_size(nz(rows), nz(cols));
     }
 
     /// Scroll the view into scrollback (rows from top; 0 = live).
@@ -208,7 +205,10 @@ impl TerminalPanel {
                 let style = cell_style(cell);
                 if cur_style != Some(style) {
                     if !cur_text.is_empty() {
-                        spans.push(Span::styled(std::mem::take(&mut cur_text), cur_style.unwrap()));
+                        spans.push(Span::styled(
+                            std::mem::take(&mut cur_text),
+                            cur_style.unwrap(),
+                        ));
                     }
                     cur_style = Some(style);
                 }
@@ -490,7 +490,11 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        assert!(found, "terminal output missing; screen: {:?}", term_text(&term));
+        assert!(
+            found,
+            "terminal output missing; screen: {:?}",
+            term_text(&term)
+        );
         term.kill();
     }
 

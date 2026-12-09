@@ -67,7 +67,10 @@ pub fn fuzzy_score(query: &str, path: &str) -> Option<i32> {
                 score += 15;
             }
             if i == 0
-                || matches!(prev_char, Some('/') | Some('.') | Some('_') | Some('-') | Some(' '))
+                || matches!(
+                    prev_char,
+                    Some('/') | Some('.') | Some('_') | Some('-') | Some(' ')
+                )
             {
                 score += 20;
             }
@@ -129,9 +132,7 @@ impl FinderState {
         let mut scored: Vec<(i32, PathBuf)> = self
             .all
             .iter()
-            .filter_map(|p| {
-                fuzzy_score(query, &p.to_string_lossy()).map(|s| (s, p.clone()))
-            })
+            .filter_map(|p| fuzzy_score(query, &p.to_string_lossy()).map(|s| (s, p.clone())))
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         self.items = scored.into_iter().map(|(_, p)| p).collect();
@@ -181,8 +182,7 @@ mod tests {
 
     #[test]
     fn collect_skips_dirs() {
-        let root =
-            std::env::temp_dir().join(format!("mocha-finder-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("mocha-finder-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::create_dir_all(root.join("target")).unwrap();
@@ -198,8 +198,7 @@ mod tests {
 
     #[test]
     fn recent_files_come_first() {
-        let root =
-            std::env::temp_dir().join(format!("mocha-finder3-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("mocha-finder3-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("a.txt"), "").unwrap();
@@ -216,8 +215,7 @@ mod tests {
 
     #[test]
     fn finder_state_filters() {
-        let root =
-            std::env::temp_dir().join(format!("mocha-finder2-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("mocha-finder2-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src/main.rs"), "").unwrap();

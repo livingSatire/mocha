@@ -28,7 +28,9 @@ impl TerminalGuard {
             if libc::tcgetattr(libc::STDIN_FILENO, &mut orig) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            *ORIGINAL.lock().unwrap() = Some(orig);
+            if let Ok(mut slot) = ORIGINAL.lock() {
+                *slot = Some(orig);
+            }
             let mut raw = orig;
             raw.c_iflag &= !libc::IXON; // Ctrl+S / Ctrl+Q now reach the app
             if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) != 0 {
@@ -54,7 +56,11 @@ impl Drop for TerminalGuard {
 }
 
 fn restore_termios() {
-    if let Some(orig) = *ORIGINAL.lock().unwrap() {
+    let orig = match ORIGINAL.lock() {
+        Ok(slot) => *slot,
+        Err(poisoned) => *poisoned.into_inner(),
+    };
+    if let Some(orig) = orig {
         unsafe {
             libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &orig);
         }

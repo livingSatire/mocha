@@ -18,7 +18,7 @@ use unicode_width::UnicodeWidthChar;
 use crate::app::{palette_matches, App, BottomTab, Focus, Overlay, SearchFocus, SearchScope};
 use crate::editor::display_width_str;
 use crate::git::{GitRow, Section};
-use crate::lsp::{LspSeverity, position_to_offset};
+use crate::lsp::{position_to_offset, LspSeverity};
 use crate::theme::Theme;
 
 /// Vertical layout slices. Pure so tiny terminals are testable:
@@ -33,7 +33,12 @@ pub struct LayoutAreas {
     pub shortcuts: Rect,
 }
 
-pub fn layout_areas(area: Rect, panel_open: bool, panel_height: u16, input_open: bool) -> LayoutAreas {
+pub fn layout_areas(
+    area: Rect,
+    panel_open: bool,
+    panel_height: u16,
+    input_open: bool,
+) -> LayoutAreas {
     let fixed = 3 + if input_open { 1 } else { 0 }; // tabs + status + shortcuts (+prompt)
     let panel_h = if panel_open {
         let desired = panel_height.clamp(4, 18);
@@ -87,8 +92,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     let show_sidebar = app.sidebar_visible && areas.main.width >= 56;
     let editor_area = if show_sidebar {
-        let parts = Layout::horizontal([Constraint::Length(28), Constraint::Min(0)])
-            .split(areas.main);
+        let parts =
+            Layout::horizontal([Constraint::Length(28), Constraint::Min(0)]).split(areas.main);
         draw_sidebar(frame, parts[0], app, &theme);
         parts[1]
     } else {
@@ -125,14 +130,16 @@ fn draw_tabbar(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
         if x + w > right {
             if *is_active {
                 // active tab itself doesn't fit: still register a 1-cell rect
-                app.last_tab_rects.push(Rect::new(x.min(right.saturating_sub(1)), area.y, 1, 1));
+                app.last_tab_rects
+                    .push(Rect::new(x.min(right.saturating_sub(1)), area.y, 1, 1));
                 app.last_tab_close_rects.push(None);
             }
             break;
         }
         let close_x = x + w.saturating_sub(2);
         app.last_tab_rects.push(Rect::new(x, area.y, w, 1));
-        app.last_tab_close_rects.push(Some(Rect::new(close_x, area.y, 1, 1)));
+        app.last_tab_close_rects
+            .push(Some(Rect::new(close_x, area.y, 1, 1)));
         let style = if *is_active {
             Style::default()
                 .fg(theme.cursor_color())
@@ -156,7 +163,15 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
         .tree
         .visible_with_depth()
         .iter()
-        .map(|(n, d)| (n.name.clone(), n.path.to_string_lossy().into_owned(), n.is_dir, n.expanded, *d))
+        .map(|(n, d)| {
+            (
+                n.name.clone(),
+                n.path.to_string_lossy().into_owned(),
+                n.is_dir,
+                n.expanded,
+                *d,
+            )
+        })
         .collect();
     let rows = area.height.saturating_sub(2) as usize;
     if rows > 0 {
@@ -174,7 +189,11 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
     {
         let indent = "  ".repeat(*depth);
         let marker = if *is_dir {
-            if *expanded { "▾ " } else { "▸ " }
+            if *expanded {
+                "▾ "
+            } else {
+                "▸ "
+            }
         } else {
             "  "
         };
@@ -186,7 +205,9 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
         };
         if i == app.tree.selected {
             style = style.bg(theme.selection_bg()).add_modifier(Modifier::BOLD);
-        } else if Some(path_str.as_str()) == active_path.as_deref().map(|p| p.to_str().unwrap_or("")) {
+        } else if Some(path_str.as_str())
+            == active_path.as_deref().map(|p| p.to_str().unwrap_or(""))
+        {
             style = style.bg(theme.inactive_selection_bg());
         }
         lines.push(Line::from(Span::styled(label, style)));
@@ -244,7 +265,9 @@ fn draw_bottom_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme
         app.last_bottom_tab_rects
             .push(Rect::new(header.x + used, header.y, clipped, 1));
         let style = if app.bottom_tab == tab {
-            Style::default().fg(theme.cursor_color()).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(theme.cursor_color())
+                .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme.secondary_text())
         };
@@ -368,7 +391,10 @@ fn draw_problems_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &The
             Style::default().fg(color)
         };
         let text_style = if selected {
-            Style::default().fg(theme.text).bg(theme.selection_bg()).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(theme.text)
+                .bg(theme.selection_bg())
+                .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme.text)
         };
@@ -434,7 +460,10 @@ fn draw_todo_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) 
     let mut lines: Vec<Line> = Vec::with_capacity(visible);
     for (i, label) in labels.iter().enumerate().skip(start).take(visible) {
         let style = if i == app.todo_selected {
-            Style::default().fg(theme.text).bg(theme.selection_bg()).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(theme.text)
+                .bg(theme.selection_bg())
+                .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme.secondary_text())
         };
@@ -455,7 +484,10 @@ fn draw_git_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
             .clone()
             .unwrap_or_else(|| "Not a git repository".to_string());
         let lines = vec![
-            Line::from(Span::styled(msg, Style::default().fg(theme.warning_color()))),
+            Line::from(Span::styled(
+                msg,
+                Style::default().fg(theme.warning_color()),
+            )),
             Line::from(Span::styled(
                 "Tip: run `git init` in the integrated terminal (Alt+T).",
                 Style::default().fg(theme.comment_color()),
@@ -465,9 +497,12 @@ fn draw_git_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
         app.last_git_start = 0;
         return;
     }
+    let Some(status) = app.git.status.as_ref() else {
+        app.last_git_start = 0;
+        return;
+    };
     let rows_data: Vec<(GitRow, Option<(String, String)>)> = {
         let rows = app.git.rows();
-        let status = app.git.status.as_ref().unwrap();
         rows.iter()
             .map(|r| {
                 let info = match r {
@@ -512,15 +547,21 @@ fn draw_git_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
         let line = match row {
             GitRow::StagedHeader(n) => Line::from(Span::styled(
                 format!("Staged changes ({n})"),
-                Style::default().fg(theme.secondary_text()).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(theme.secondary_text())
+                    .add_modifier(Modifier::BOLD),
             )),
             GitRow::UnstagedHeader(n) => Line::from(Span::styled(
                 format!("Changes ({n})"),
-                Style::default().fg(theme.secondary_text()).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(theme.secondary_text())
+                    .add_modifier(Modifier::BOLD),
             )),
             GitRow::UntrackedHeader(n) => Line::from(Span::styled(
                 format!("Untracked ({n})"),
-                Style::default().fg(theme.secondary_text()).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(theme.secondary_text())
+                    .add_modifier(Modifier::BOLD),
             )),
             GitRow::Entry { section, .. } => {
                 let (code, label) = info.clone().unwrap_or_default();
@@ -530,12 +571,18 @@ fn draw_git_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
                     Section::Untracked => Style::default().fg(theme.comment_color()),
                 };
                 let text_style = if selected {
-                    Style::default().fg(theme.text).bg(theme.selection_bg()).add_modifier(Modifier::BOLD)
+                    Style::default()
+                        .fg(theme.text)
+                        .bg(theme.selection_bg())
+                        .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(theme.text)
                 };
                 Line::from(vec![
-                    Span::styled(format!("  {code} "), if selected { text_style } else { code_style }),
+                    Span::styled(
+                        format!("  {code} "),
+                        if selected { text_style } else { code_style },
+                    ),
                     Span::styled(label, text_style),
                 ])
             }
@@ -553,15 +600,24 @@ fn draw_terminal_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &The
     app.ensure_terminal(area.width, area.height);
     if let Some(err) = &app.term_error {
         let lines = vec![
-            Line::from(Span::styled(format!("Terminal unavailable: {err}"), Style::default().fg(theme.error_color()))),
-            Line::from(Span::styled("Press Alt+T to retry after fixing $SHELL.", Style::default().fg(theme.comment_color()))),
+            Line::from(Span::styled(
+                format!("Terminal unavailable: {err}"),
+                Style::default().fg(theme.error_color()),
+            )),
+            Line::from(Span::styled(
+                "Press Alt+T to retry after fixing $SHELL.",
+                Style::default().fg(theme.comment_color()),
+            )),
         ];
         frame.render_widget(Paragraph::new(lines), area);
         return;
     }
     let Some(term) = app.term.as_ref() else {
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled("Starting terminal…", Style::default().fg(theme.comment_color())))),
+            Paragraph::new(Line::from(Span::styled(
+                "Starting terminal…",
+                Style::default().fg(theme.comment_color()),
+            ))),
             area,
         );
         return;
@@ -599,7 +655,11 @@ pub fn diff_lines(text: &str) -> Vec<Line<'static>> {
                 Style::default().fg(Color::Rgb(0xf3, 0x8b, 0xa8))
             } else if l.starts_with("@@") {
                 Style::default().fg(Color::Rgb(0x74, 0xc7, 0xec))
-            } else if l.starts_with("diff ") || l.starts_with("index ") || l.starts_with("+++") || l.starts_with("---") {
+            } else if l.starts_with("diff ")
+                || l.starts_with("index ")
+                || l.starts_with("+++")
+                || l.starts_with("---")
+            {
                 Style::default().fg(Color::Rgb(0xa6, 0xad, 0xc8))
             } else {
                 Style::default().fg(Color::Rgb(0xcd, 0xd6, 0xf4))
@@ -651,8 +711,7 @@ fn draw_editor(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
     let line_count = app.active_editor().buffer().line_count();
     let digits = format!("{line_count}").len() as u16;
     let gutter_w = (digits + 1).max(2);
-    let parts = Layout::horizontal([Constraint::Length(gutter_w), Constraint::Min(0)])
-        .split(inner);
+    let parts = Layout::horizontal([Constraint::Length(gutter_w), Constraint::Min(0)]).split(inner);
     let (gutter_area, text_area) = (parts[0], parts[1]);
     app.last_editor_area = Some(text_area);
 
@@ -736,7 +795,11 @@ fn draw_editor(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
             .map(|(_, s, e, c)| (*s, *e, *c))
             .collect();
         let restyled = restyle_line(raw, sel, &line_diags, theme);
-        text_lines.push(slice_line(restyled, snap.scroll_col, text_area.width as usize));
+        text_lines.push(slice_line(
+            restyled,
+            snap.scroll_col,
+            text_area.width as usize,
+        ));
         // gutter: number + worst diagnostic marker
         let num_style = if line_no == snap.cursor_line {
             Style::default().fg(theme.text).add_modifier(Modifier::BOLD)
@@ -843,7 +906,10 @@ fn slice_line(line: Line<'static>, start: usize, width: usize) -> Line<'static> 
             }
             if cur_style != Some(span.style) {
                 if !cur_text.is_empty() {
-                    out.push(Span::styled(std::mem::take(&mut cur_text), cur_style.unwrap()));
+                    out.push(Span::styled(
+                        std::mem::take(&mut cur_text),
+                        cur_style.unwrap(),
+                    ));
                 }
                 cur_style = Some(span.style);
             }
@@ -909,10 +975,16 @@ fn draw_statusbar(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
         Style::default().fg(theme.secondary_text()),
     ));
     if editor.can_undo() {
-        spans.push(Span::styled(" ↶", Style::default().fg(theme.secondary_text())));
+        spans.push(Span::styled(
+            " ↶",
+            Style::default().fg(theme.secondary_text()),
+        ));
     }
     if editor.can_redo() {
-        spans.push(Span::styled(" ↷", Style::default().fg(theme.comment_color())));
+        spans.push(Span::styled(
+            " ↷",
+            Style::default().fg(theme.comment_color()),
+        ));
     }
     if !diag_text.is_empty() {
         spans.push(Span::styled(
@@ -927,7 +999,10 @@ fn draw_statusbar(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
     if let Some(status) = &app.git.status {
         let mut seg = format!(
             "  ⎇ {}",
-            status.branch.clone().unwrap_or_else(|| "detached".to_string())
+            status
+                .branch
+                .clone()
+                .unwrap_or_else(|| "detached".to_string())
         );
         if status.ahead > 0 {
             seg.push_str(&format!(" ↑{}", status.ahead));
@@ -939,7 +1014,10 @@ fn draw_statusbar(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
         if dirty > 0 {
             seg.push_str(&format!(" ●{dirty}"));
         }
-        spans.push(Span::styled(seg, Style::default().fg(theme.secondary_text())));
+        spans.push(Span::styled(
+            seg,
+            Style::default().fg(theme.secondary_text()),
+        ));
     }
     spans.push(Span::styled(
         format!("  {}", lsp_label.0),
@@ -990,8 +1068,11 @@ fn draw_shortcuts(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
             }
         },
     };
-    let p = Paragraph::new(text)
-        .style(Style::default().bg(theme.status_bg()).fg(theme.secondary_text()));
+    let p = Paragraph::new(text).style(
+        Style::default()
+            .bg(theme.status_bg())
+            .fg(theme.secondary_text()),
+    );
     frame.render_widget(p, area);
 }
 
@@ -1005,12 +1086,16 @@ fn draw_input_prompt(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme
     let label = state.prompt_label();
     let prefix = format!("{label}: ");
     let spans = vec![
-        Span::styled(prefix.clone(), Style::default().fg(theme.rosewater).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            prefix.clone(),
+            Style::default()
+                .fg(theme.rosewater)
+                .add_modifier(Modifier::BOLD),
+        ),
         Span::styled(state.value.clone(), Style::default().fg(theme.text)),
     ];
     frame.render_widget(
-        Paragraph::new(Line::from(spans))
-            .style(Style::default().bg(theme.status_bg())),
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(theme.status_bg())),
         area,
     );
     let used = display_width_str(&prefix, 0, app.config.editor.tab_width)
@@ -1043,7 +1128,11 @@ fn popup_block(title: &str, theme: &Theme) -> Block<'static> {
 fn draw_overlay(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     match &app.overlay {
         Overlay::None | Overlay::Input(_) => {}
-        Overlay::GitDiff { title, text, scroll } => {
+        Overlay::GitDiff {
+            title,
+            text,
+            scroll,
+        } => {
             let rect = centered(area, 86, 82);
             frame.render_widget(Clear, rect);
             let block = popup_block(title, theme);
@@ -1080,10 +1169,7 @@ fn draw_overlay(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
                     } else {
                         Style::default().fg(theme.secondary_text())
                     };
-                    Line::from(Span::styled(
-                        format!("{}  {}", c.short, c.subject),
-                        style,
-                    ))
+                    Line::from(Span::styled(format!("{}  {}", c.short, c.subject), style))
                 })
                 .collect();
             frame.render_widget(Paragraph::new(lines), inner);
@@ -1202,9 +1288,7 @@ fn draw_overlay(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
                         )
                     }
                 }
-                SearchScope::Project => {
-                    "Enter runs project search; results list opens".to_string()
-                }
+                SearchScope::Project => "Enter runs project search; results list opens".to_string(),
             };
             let scope_text = match state.scope {
                 SearchScope::File => "File",
@@ -1244,9 +1328,7 @@ fn draw_overlay(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
             frame.render_widget(Paragraph::new(lines), inner);
         }
         Overlay::ProjectResults {
-            matches,
-            selected,
-            ..
+            matches, selected, ..
         } => {
             let rect = centered(area, 82, 62);
             frame.render_widget(Clear, rect);
@@ -1275,7 +1357,13 @@ fn draw_overlay(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
                         Style::default().fg(theme.secondary_text())
                     };
                     Line::from(Span::styled(
-                        format!("{}:{}:{}  {}", rel, m.line_no + 1, m.col + 1, m.line_text.trim()),
+                        format!(
+                            "{}:{}:{}  {}",
+                            rel,
+                            m.line_no + 1,
+                            m.col + 1,
+                            m.line_text.trim()
+                        ),
                         style,
                     ))
                 })
@@ -1289,7 +1377,10 @@ fn draw_overlay(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
             let inner = block.inner(rect);
             frame.render_widget(block, rect);
             let lines = vec![
-                Line::from(Span::styled(prompt.clone(), Style::default().fg(theme.text))),
+                Line::from(Span::styled(
+                    prompt.clone(),
+                    Style::default().fg(theme.text),
+                )),
                 Line::from(""),
                 Line::from(Span::styled(
                     "Enter / y = confirm      n / Esc = cancel",
@@ -1311,7 +1402,9 @@ fn draw_overlay(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         }
         Overlay::Hover { text } => {
-            let cursor = app.last_cursor_rect.unwrap_or(Rect::new(area.x, area.y, 1, 1));
+            let cursor = app
+                .last_cursor_rect
+                .unwrap_or(Rect::new(area.x, area.y, 1, 1));
             let max_w = area.width.saturating_sub(4).clamp(10, 64);
             let need_w = text
                 .lines()
@@ -1344,7 +1437,9 @@ fn draw_overlay(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         }
         Overlay::Completion { items, selected } => {
-            let cursor = app.last_cursor_rect.unwrap_or(Rect::new(area.x, area.y, 1, 1));
+            let cursor = app
+                .last_cursor_rect
+                .unwrap_or(Rect::new(area.x, area.y, 1, 1));
             let w = 48u16.min(area.width.saturating_sub(2)).max(12);
             let h = ((items.len() as u16 + 2).min(12)).min(area.height);
             let y = if cursor.y + 2 + h <= area.y + area.height {

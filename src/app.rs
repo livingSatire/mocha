@@ -440,7 +440,9 @@ impl App {
             todo_matches: Vec::new(),
             todo_selected: 0,
             todo_scroll: 0,
-            last_todo_refresh: Instant::now(),
+            last_todo_refresh: Instant::now()
+                .checked_sub(Duration::from_secs(3600))
+                .unwrap_or_else(Instant::now),
             last_problems_area: None,
             last_problems_start: 0,
             last_todo_area: None,
@@ -714,9 +716,7 @@ impl App {
         if tab == BottomTab::Git {
             self.refresh_git();
         }
-        if tab == BottomTab::Todo
-            && self.last_todo_refresh.elapsed() > Duration::from_secs(10)
-        {
+        if tab == BottomTab::Todo && self.last_todo_refresh.elapsed() > Duration::from_secs(10) {
             self.refresh_todos();
         }
         if tab == BottomTab::Terminal {
@@ -1132,13 +1132,20 @@ impl App {
                             action: ConfirmAction::DeletePath(root.join(&entry.path)),
                         };
                     } else {
-                        let include_staged =
-                            self.git.status.as_ref().is_some_and(|s| s.has_staged_copy(&entry.path));
+                        let include_staged = self
+                            .git
+                            .status
+                            .as_ref()
+                            .is_some_and(|s| s.has_staged_copy(&entry.path));
                         self.overlay = Overlay::Confirm {
                             prompt: format!(
                                 "Discard changes to {}?{}",
                                 entry.display_path(),
-                                if include_staged { " (staged and unstaged)" } else { "" }
+                                if include_staged {
+                                    " (staged and unstaged)"
+                                } else {
+                                    ""
+                                }
                             ),
                             action: ConfirmAction::GitDiscard {
                                 paths: vec![entry.path.clone()],
@@ -1163,7 +1170,12 @@ impl App {
                 return;
             }
             let shell = crate::terminal::default_shell();
-            match crate::terminal::TerminalPanel::spawn(&shell, &self.project_root.clone(), cols, rows) {
+            match crate::terminal::TerminalPanel::spawn(
+                &shell,
+                &self.project_root.clone(),
+                cols,
+                rows,
+            ) {
                 Ok(t) => {
                     self.term = Some(t);
                 }
@@ -1345,17 +1357,13 @@ impl App {
         }
         let col_no: usize = match col_part {
             Some("") | None => 1,
-            Some(c) => c
-                .parse()
-                .map_err(|_| format!("invalid column '{c}'"))?,
+            Some(c) => c.parse().map_err(|_| format!("invalid column '{c}'"))?,
         };
         if col_no == 0 {
             return Err("columns start at 1".to_string());
         }
         let editor = self.active_editor_mut();
-        let off = editor
-            .buffer()
-            .line_col_to_offset(line_no - 1, col_no - 1);
+        let off = editor.buffer().line_col_to_offset(line_no - 1, col_no - 1);
         editor.place_cursor(off, false);
         self.focus = Focus::Editor;
         Ok(())
@@ -1390,10 +1398,7 @@ impl App {
             }
             Command::TodoRescan => {
                 self.refresh_todos();
-                self.set_status(format!(
-                    "TODO scan: {} marker(s)",
-                    self.todo_matches.len()
-                ));
+                self.set_status(format!("TODO scan: {} marker(s)", self.todo_matches.len()));
             }
             Command::Help => {
                 self.overlay = Overlay::Help;
@@ -1442,10 +1447,7 @@ impl App {
             }
             KeyCode::Backspace => {
                 query.pop();
-                self.overlay = Overlay::Palette {
-                    query,
-                    selected: 0,
-                };
+                self.overlay = Overlay::Palette { query, selected: 0 };
             }
             KeyCode::Char('u') if ctrl => {
                 self.overlay = Overlay::Palette {
@@ -1453,14 +1455,9 @@ impl App {
                     selected: 0,
                 };
             }
-            KeyCode::Char(c)
-                if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) =>
-            {
+            KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
                 query.push(c);
-                self.overlay = Overlay::Palette {
-                    query,
-                    selected: 0,
-                };
+                self.overlay = Overlay::Palette { query, selected: 0 };
             }
             _ => {
                 self.overlay = Overlay::Palette { query, selected };
@@ -1532,10 +1529,7 @@ impl App {
             self.should_quit = true;
         } else {
             self.overlay = Overlay::Confirm {
-                prompt: format!(
-                    "Unsaved changes in {} — quit anyway?",
-                    dirty.join(", ")
-                ),
+                prompt: format!("Unsaved changes in {} — quit anyway?", dirty.join(", ")),
                 action: ConfirmAction::QuitApp,
             };
         }
@@ -1650,10 +1644,7 @@ impl App {
                     if items.is_empty() {
                         self.set_status("No completions");
                     } else {
-                        self.overlay = Overlay::Completion {
-                            items,
-                            selected: 0,
-                        };
+                        self.overlay = Overlay::Completion { items, selected: 0 };
                     }
                 }
                 LspEvent::RenameEdits { edits } => self.apply_rename_edits(edits),
@@ -1857,14 +1848,16 @@ impl App {
             (tab.id, tab.editor.version, tab.editor.tab_width)
         };
         if let Some((id, ver, f, c, tw, lines)) = &self.hl_cache {
-            if *id == tab_id && *ver == version && *f == first && *c == count && *tw == tab_width
-            {
+            if *id == tab_id && *ver == version && *f == first && *c == count && *tw == tab_width {
                 return lines.clone();
             }
         }
         let (rope, path) = {
             let editor = self.active_editor();
-            (editor.rope().clone(), editor.path().map(|p| p.to_path_buf()))
+            (
+                editor.rope().clone(),
+                editor.path().map(|p| p.to_path_buf()),
+            )
         };
         let lines = self.highlighter.highlight_lines(
             &rope,
@@ -1900,8 +1893,7 @@ impl App {
         if let Some(p) = target.parent() {
             std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
         }
-        std::fs::File::create(&target)
-            .map_err(|e| format!("cannot create file: {e}"))?;
+        std::fs::File::create(&target).map_err(|e| format!("cannot create file: {e}"))?;
         self.tree.refresh().map_err(|e| e.to_string())?;
         self.open_file(&target);
         self.focus = Focus::Editor;
@@ -1999,11 +1991,9 @@ impl App {
             current: 0,
         };
         state.matches = self.search_matches_for(&state.query, false);
-        state.current = search::next_match_index(
-            &state.matches,
-            self.active_editor().cursor_offset(),
-        )
-        .unwrap_or(0);
+        state.current =
+            search::next_match_index(&state.matches, self.active_editor().cursor_offset())
+                .unwrap_or(0);
         self.overlay = Overlay::Search(state);
     }
 
@@ -2029,13 +2019,14 @@ impl App {
         }
         let idx = state.current.min(matches.len() - 1);
         let m = matches[idx].clone();
-        self.active_editor_mut()
-            .replace_range(m.start, m.end, &replacements[idx], crate::history::EditKind::Other);
-        state.matches = search::find_all(
-            self.active_editor().rope(),
-            &state.query,
-            state.use_regex,
+        self.active_editor_mut().replace_range(
+            m.start,
+            m.end,
+            &replacements[idx],
+            crate::history::EditKind::Other,
         );
+        state.matches =
+            search::find_all(self.active_editor().rope(), &state.query, state.use_regex);
         state.current = idx.min(state.matches.len().saturating_sub(1));
     }
 
@@ -2046,8 +2037,7 @@ impl App {
             &state.replacement,
             state.use_regex,
         );
-        state.matches =
-            self.search_matches_for(&state.query, state.use_regex);
+        state.matches = self.search_matches_for(&state.query, state.use_regex);
         state.current = 0;
         n
     }
@@ -2202,7 +2192,11 @@ impl App {
                     KeyCode::End => scroll = total.saturating_sub(1),
                     _ => {}
                 }
-                self.overlay = Overlay::GitDiff { title, text, scroll };
+                self.overlay = Overlay::GitDiff {
+                    title,
+                    text,
+                    scroll,
+                };
                 return;
             }
             Overlay::GitLog {
@@ -2235,24 +2229,19 @@ impl App {
                             return;
                         };
                         match self.repo_root() {
-                            Some(root) => {
-                                match crate::git::show_commit(&root, &commit.hash) {
-                                    Ok(text) => {
-                                        self.overlay = Overlay::GitDiff {
-                                            title: format!(
-                                                "{} — {}",
-                                                commit.short, commit.subject
-                                            ),
-                                            text: cap_chars(&text, 200_000),
-                                            scroll: 0,
-                                        };
-                                    }
-                                    Err(e) => {
-                                        self.set_status(format!("git show: {e}"));
-                                        self.overlay = Overlay::GitLog { commits, selected };
-                                    }
+                            Some(root) => match crate::git::show_commit(&root, &commit.hash) {
+                                Ok(text) => {
+                                    self.overlay = Overlay::GitDiff {
+                                        title: format!("{} — {}", commit.short, commit.subject),
+                                        text: cap_chars(&text, 200_000),
+                                        scroll: 0,
+                                    };
                                 }
-                            }
+                                Err(e) => {
+                                    self.set_status(format!("git show: {e}"));
+                                    self.overlay = Overlay::GitLog { commits, selected };
+                                }
+                            },
                             None => {
                                 self.set_status("Not a git repository");
                                 self.overlay = Overlay::GitLog { commits, selected };
@@ -2265,7 +2254,10 @@ impl App {
                 }
                 return;
             }
-            Overlay::Completion { items, mut selected } => {
+            Overlay::Completion {
+                items,
+                mut selected,
+            } => {
                 let consumed = match key.code {
                     KeyCode::Esc => true,
                     KeyCode::Up => {
@@ -2388,20 +2380,18 @@ impl App {
                     InputKind::GotoLine => self.goto_line_submit(&value),
                     InputKind::GitCommit => self.git_commit_submit(&value),
                     InputKind::CheckoutBranch => self.git_checkout_submit(&value),
-                    InputKind::LspRename => {
-                        match self.current_uri_pos() {
-                            Some((uri, pos)) => {
-                                if let Some(client) = &self.lsp {
-                                    client.rename(&uri, pos, value.trim());
-                                    self.set_status("Rename requested…");
-                                } else {
-                                    self.set_status("No LSP server for rename");
-                                }
-                                Ok(())
+                    InputKind::LspRename => match self.current_uri_pos() {
+                        Some((uri, pos)) => {
+                            if let Some(client) = &self.lsp {
+                                client.rename(&uri, pos, value.trim());
+                                self.set_status("Rename requested…");
+                            } else {
+                                self.set_status("No LSP server for rename");
                             }
-                            None => Err("rename needs a saved file".to_string()),
+                            Ok(())
                         }
-                    }
+                        None => Err("rename needs a saved file".to_string()),
+                    },
                 };
                 match result {
                     Ok(()) => true,
@@ -2535,8 +2525,7 @@ impl App {
                 match state.scope {
                     SearchScope::File => match state.focus {
                         SearchFocus::Query => {
-                            state.matches =
-                                self.search_matches_for(&state.query, state.use_regex);
+                            state.matches = self.search_matches_for(&state.query, state.use_regex);
                             if let Some(idx) = search::next_match_index(
                                 &state.matches,
                                 self.active_editor().cursor_offset(),
@@ -2694,9 +2683,10 @@ impl App {
                     }
                 }
                 ConfirmAction::DeletePath(p) => self.delete_path_now(&p),
-                ConfirmAction::GitDiscard { paths, include_staged } => {
-                    self.git_discard_execute(paths, include_staged)
-                }
+                ConfirmAction::GitDiscard {
+                    paths,
+                    include_staged,
+                } => self.git_discard_execute(paths, include_staged),
             }
         }
         // n / N / Esc / anything else cancels (overlay already taken)
@@ -2772,10 +2762,9 @@ impl App {
                         self.sidebar_visible = true;
                         self.focus_explorer();
                     }
-                    Focus::Git
-                    | Focus::Terminal
-                    | Focus::Problems
-                    | Focus::Todo => self.focus_editor(),
+                    Focus::Git | Focus::Terminal | Focus::Problems | Focus::Todo => {
+                        self.focus_editor()
+                    }
                 }
                 true
             }
@@ -2853,9 +2842,7 @@ impl App {
                     if n.is_dir && n.expanded {
                         Some((n.path.clone(), true))
                     } else {
-                        n.path
-                            .parent()
-                            .map(|p| (p.to_path_buf(), false))
+                        n.path.parent().map(|p| (p.to_path_buf(), false))
                     }
                 });
                 match parent_target {
@@ -2864,9 +2851,7 @@ impl App {
                     }
                     Some((parent, false)) => {
                         let vis2 = self.tree.visible();
-                        if let Some(idx) =
-                            vis2.iter().position(|n| n.path == parent)
-                        {
+                        if let Some(idx) = vis2.iter().position(|n| n.path == parent) {
                             self.tree.selected = idx;
                         }
                     }
@@ -2955,9 +2940,7 @@ impl App {
                             }
                         }
                         'k' => {
-                            if let Some(t) =
-                                self.active_editor_mut().cut_line_or_selection()
-                            {
+                            if let Some(t) = self.active_editor_mut().cut_line_or_selection() {
                                 self.clipboard.set(&t);
                                 self.set_status("Cut line");
                             }
@@ -3116,8 +3099,12 @@ impl App {
             (off, cur)
         };
         if target < cur {
-            self.active_editor_mut()
-                .replace_range(target, cur, "", crate::history::EditKind::Other);
+            self.active_editor_mut().replace_range(
+                target,
+                cur,
+                "",
+                crate::history::EditKind::Other,
+            );
         }
     }
 
@@ -3137,8 +3124,12 @@ impl App {
             (off, cur)
         };
         if target > cur {
-            self.active_editor_mut()
-                .replace_range(cur, target, "", crate::history::EditKind::Other);
+            self.active_editor_mut().replace_range(
+                cur,
+                target,
+                "",
+                crate::history::EditKind::Other,
+            );
         }
     }
 
@@ -3155,9 +3146,7 @@ impl App {
                         .copied()
                         .flatten()
                         .is_some_and(|r| {
-                            mouse.column >= r.x
-                                && mouse.column < r.x + r.width
-                                && mouse.row == r.y
+                            mouse.column >= r.x && mouse.column < r.x + r.width && mouse.row == r.y
                         });
                     if on_close {
                         self.activate_tab(idx);
@@ -3181,9 +3170,14 @@ impl App {
     fn mouse_down_left(&mut self, mouse: MouseEvent) {
         // tab bar
         if let Some(idx) = self.tab_at(mouse.column, mouse.row) {
-            let close_clicked = self.last_tab_close_rects.get(idx).copied().flatten().is_some_and(|r| {
-                mouse.column >= r.x && mouse.column < r.x + r.width && mouse.row == r.y
-            });
+            let close_clicked = self
+                .last_tab_close_rects
+                .get(idx)
+                .copied()
+                .flatten()
+                .is_some_and(|r| {
+                    mouse.column >= r.x && mouse.column < r.x + r.width && mouse.row == r.y
+                });
             if close_clicked {
                 if self.tabs[idx].is_dirty() {
                     let id = self.tabs[idx].id;
@@ -3203,10 +3197,7 @@ impl App {
         // bottom panel: close button, then Terminal/Git tabs
         if self.bottom_open {
             if let Some(r) = self.last_panel_close_rect {
-                if mouse.column >= r.x
-                    && mouse.column < r.x + r.width
-                    && mouse.row == r.y
-                {
+                if mouse.column >= r.x && mouse.column < r.x + r.width && mouse.row == r.y {
                     self.bottom_open = false;
                     if matches!(self.focus, Focus::Git | Focus::Terminal) {
                         self.focus = Focus::Editor;
@@ -3546,8 +3537,7 @@ mod tests {
     use super::*;
 
     fn test_app(tag: &str) -> App {
-        let dir = std::env::temp_dir()
-            .join(format!("mocha-app-{tag}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mocha-app-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), "hello\n").unwrap();
@@ -3619,18 +3609,21 @@ mod tests {
     fn problems_flattened_and_sorted() {
         let mk = |line: u32, ch: u32, msg: &str| Diagnostic {
             range: LspRange {
-                start: LspPosition { line, character: ch },
-                end: LspPosition { line, character: ch + 1 },
+                start: LspPosition {
+                    line,
+                    character: ch,
+                },
+                end: LspPosition {
+                    line,
+                    character: ch + 1,
+                },
             },
             severity: LspSeverity::Error,
             message: msg.to_string(),
             source: None,
         };
         let mut map: HashMap<String, Vec<Diagnostic>> = HashMap::new();
-        map.insert(
-            "file:///b.rs".to_string(),
-            vec![mk(0, 0, "in-b")],
-        );
+        map.insert("file:///b.rs".to_string(), vec![mk(0, 0, "in-b")]);
         map.insert(
             "file:///a.rs".to_string(),
             vec![mk(5, 0, "second"), mk(1, 2, "first")],
@@ -3693,10 +3686,7 @@ mod tests {
 
     #[test]
     fn apply_edits_to_text_descending() {
-        let out = apply_edits_to_text(
-            "one two one",
-            vec![(0, 3, "1".into()), (8, 11, "1".into())],
-        );
+        let out = apply_edits_to_text("one two one", vec![(0, 3, "1".into()), (8, 11, "1".into())]);
         assert_eq!(out, "1 two 1");
     }
 }

@@ -87,7 +87,11 @@ pub fn parse_branch_header(line: &str) -> (Option<String>, usize, usize) {
             .and_then(|n| n.parse().ok())
             .unwrap_or(0)
     };
-    let branch = if branch.is_empty() { None } else { Some(branch) };
+    let branch = if branch.is_empty() {
+        None
+    } else {
+        Some(branch)
+    };
     (branch, num_after("ahead "), num_after("behind "))
 }
 
@@ -161,7 +165,9 @@ fn first_error_line(bytes: &[u8]) -> String {
 /// Success: trimmed stdout. Failure: the first stderr line.
 fn output_result(output: std::process::Output) -> Result<String, String> {
     if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_string())
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .trim_end()
+            .to_string())
     } else {
         Err(first_error_line(&output.stderr))
     }
@@ -278,14 +284,21 @@ pub fn diff_for_entry(root: &Path, entry: &GitEntry, section: Section) -> Result
                 Err("cannot diff untracked file".to_string())
             }
         }
-        Section::Staged => run_git_paths(root, &["diff", "--cached"], std::slice::from_ref(&entry.path)),
+        Section::Staged => run_git_paths(
+            root,
+            &["diff", "--cached"],
+            std::slice::from_ref(&entry.path),
+        ),
         Section::Unstaged => run_git_paths(root, &["diff"], std::slice::from_ref(&entry.path)),
     }
 }
 
 pub fn log_oneline(root: &Path, limit: usize) -> Result<Vec<CommitInfo>, String> {
     let n = limit.to_string();
-    let out = run_git(root, &["log", &format!("--max-count={n}"), "--format=%H %h %s"])?;
+    let out = run_git(
+        root,
+        &["log", &format!("--max-count={n}"), "--format=%H %h %s"],
+    )?;
     Ok(out
         .lines()
         .filter(|l| !l.trim().is_empty())
@@ -327,10 +340,7 @@ pub enum GitRow {
     StagedHeader(usize),
     UnstagedHeader(usize),
     UntrackedHeader(usize),
-    Entry {
-        section: Section,
-        path: PathBuf,
-    },
+    Entry { section: Section, path: PathBuf },
 }
 
 pub struct GitState {
@@ -365,10 +375,7 @@ impl GitState {
         let Some(root) = discover_repo(start) else {
             self.repo_root = None;
             self.status = None;
-            self.error = Some(format!(
-                "Not a git repository (from {})",
-                start.display()
-            ));
+            self.error = Some(format!("Not a git repository (from {})", start.display()));
             self.selected = 0;
             return;
         };
@@ -485,7 +492,11 @@ mod tests {
         assert_eq!(s.unstaged.len(), 2); // unstaged.rs, both.rs
         assert_eq!(s.untracked.len(), 1);
         assert_eq!(s.untracked[0].path, PathBuf::from("new file.txt"));
-        let ren = s.staged.iter().find(|e| e.path == *Path::new("renamed.rs")).unwrap();
+        let ren = s
+            .staged
+            .iter()
+            .find(|e| e.path == *Path::new("renamed.rs"))
+            .unwrap();
         assert_eq!(ren.orig_path, Some(PathBuf::from("old.rs")));
     }
 
@@ -496,10 +507,7 @@ mod tests {
             parse_branch_header("## No commits yet on dev"),
             (Some("dev".into()), 0, 0)
         );
-        assert_eq!(
-            parse_branch_header("## HEAD (no branch)"),
-            (None, 0, 0)
-        );
+        assert_eq!(parse_branch_header("## HEAD (no branch)"), (None, 0, 0));
         assert_eq!(
             parse_branch_header("## feat/x...origin/feat/x [ahead 3]"),
             (Some("feat/x".into()), 3, 0)
@@ -525,7 +533,10 @@ mod tests {
         assert!(st.repo_root.is_some());
         let status = st.status.as_ref().expect("status loaded");
         assert_eq!(status.untracked.len(), 1);
-        assert_eq!(st.selected_entry().map(|(_, e)| e.path), Some(PathBuf::from("a.txt")));
+        assert_eq!(
+            st.selected_entry().map(|(_, e)| e.path),
+            Some(PathBuf::from("a.txt"))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

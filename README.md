@@ -58,7 +58,10 @@ Core keys:
 | `^A` / `^E` | Line start / end (`Alt+A` selects all) |
 | `Alt+H`, `Ctrl+]`, `Ctrl+Space`, `F2` | LSP hover, go-to-definition, completion, rename |
 | `Alt+G` / `Alt+T` / `Alt+\`` | Open bottom panel on the Git tab / Terminal tab / hide panel |
-| `F8` | Cycle focus: editor → explorer → git → terminal |
+| `Alt+O` / `Alt+Y` | Problems panel (LSP diagnostics) / TODO-markers panel — Enter jumps to the location |
+| `Alt+P` | Command palette (fuzzy list of every action, with its shortcut) |
+| `Alt+L` / `Alt+S` | Go to line (`line:col`) / save all named tabs |
+| `F8` | Cycle focus: editor → explorer → git → terminal → problems → TODO |
 | Mouse | Click tabs/explorer/editor/panel, Shift+click extends selection, wheel scrolls |
 
 ### Git panel & integrated terminal

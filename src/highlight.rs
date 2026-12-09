@@ -144,13 +144,15 @@ impl Highlighter {
         if kind != LanguageKind::Plain && self.ensure_compiled(kind) {
             // Disjoint field borrows: cache (immutable) + parser (mutable).
             if let Some((lang, query)) = self.compiled.get(&kind) {
-                let query_names: Vec<String> =
-                    query.capture_names().iter().map(|s| s.to_string()).collect();
+                let query_names: Vec<String> = query
+                    .capture_names()
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect();
                 if self.parser.set_language(lang).is_ok() {
                     if let Some(tree) = self.parser.parse(&text, None) {
                         let mut cursor = QueryCursor::new();
-                        let mut caps =
-                            cursor.captures(query, tree.root_node(), text.as_bytes());
+                        let mut caps = cursor.captures(query, tree.root_node(), text.as_bytes());
                         while let Some((m, _)) = caps.next() {
                             for cap in m.captures() {
                                 let name = &query_names[cap.index as usize];
@@ -220,8 +222,7 @@ impl Highlighter {
                 .collect();
             // shortest (most specific) first so they claim their chars
             line_caps.sort_by_key(|(s, e, _)| e - s);
-            let mut colors: Vec<Option<ratatui::style::Color>> =
-                vec![None; chars.len()];
+            let mut colors: Vec<Option<ratatui::style::Color>> = vec![None; chars.len()];
             for (s, e, name) in &line_caps {
                 let color = theme.capture_color(name);
                 for slot in colors.iter_mut().take(*e).skip(*s) {
@@ -260,8 +261,8 @@ fn build_line(
     let mut cur_text = String::new();
     let mut col = 0usize;
     let flush = |spans: &mut Vec<Span<'static>>,
-                   cur_text: &mut String,
-                   cur_style: &Option<ratatui::style::Color>| {
+                 cur_text: &mut String,
+                 cur_style: &Option<ratatui::style::Color>| {
         if !cur_text.is_empty() {
             let color = cur_style.unwrap_or(theme.text);
             spans.push(Span::styled(
@@ -331,18 +332,8 @@ mod tests {
     fn rust_keyword_highlighted_mauve() {
         let mut h = Highlighter::new();
         let rope = Rope::from_str("fn main() { let x = 1; }\n");
-        let lines = h.highlight_lines(
-            &rope,
-            Some(Path::new("x.rs")),
-            0,
-            1,
-            4,
-            &Theme::default(),
-        );
-        let has_mauve = lines[0]
-            .spans
-            .iter()
-            .any(|s| s.style.fg == Some(MAUVE));
+        let lines = h.highlight_lines(&rope, Some(Path::new("x.rs")), 0, 1, 4, &Theme::default());
+        let has_mauve = lines[0].spans.iter().any(|s| s.style.fg == Some(MAUVE));
         assert!(has_mauve, "expected a mauve span in {:?}", lines[0]);
     }
 
@@ -350,14 +341,7 @@ mod tests {
     fn plain_file_all_default_text() {
         let mut h = Highlighter::new();
         let rope = Rope::from_str("hello\n");
-        let lines = h.highlight_lines(
-            &rope,
-            Some(Path::new("x.txt")),
-            0,
-            1,
-            4,
-            &Theme::default(),
-        );
+        let lines = h.highlight_lines(&rope, Some(Path::new("x.txt")), 0, 1, 4, &Theme::default());
         assert!(lines[0]
             .spans
             .iter()

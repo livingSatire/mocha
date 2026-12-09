@@ -233,10 +233,7 @@ mod tests {
         let root = fixture("c");
         let mut tree = FileTree::build(&root).unwrap();
         tree.reveal(&root.join("src/sub/deep.rs"));
-        assert_eq!(
-            tree.selected_path().unwrap(),
-            root.join("src/sub/deep.rs")
-        );
+        assert_eq!(tree.selected_path().unwrap(), root.join("src/sub/deep.rs"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

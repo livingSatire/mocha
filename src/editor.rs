@@ -32,7 +32,8 @@ impl Cursor {
 
     /// Normalized (start, end) of the selection, if any.
     pub fn selection(&self) -> Option<(usize, usize)> {
-        self.anchor.map(|a| (a.min(self.offset), a.max(self.offset)))
+        self.anchor
+            .map(|a| (a.min(self.offset), a.max(self.offset)))
     }
 
     pub fn has_selection(&self) -> bool {
@@ -213,7 +214,9 @@ impl Editor {
     pub fn display_col_of_offset(&self, offset: usize) -> usize {
         let (line, _) = self.buffer.offset_to_line_col(offset);
         let start = self.buffer.line_start_char(line);
-        let seg = self.buffer.text_range(start, offset.min(self.buffer.len_chars()));
+        let seg = self
+            .buffer
+            .text_range(start, offset.min(self.buffer.len_chars()));
         display_width_str(&seg, 0, self.tab_width)
     }
 

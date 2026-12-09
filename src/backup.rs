@@ -99,10 +99,7 @@ mod tests {
 
     #[test]
     fn dotdot_cannot_escape() {
-        let p = backup_path(
-            Path::new("/state"),
-            Path::new("/tmp/../etc/passwd"),
-        );
+        let p = backup_path(Path::new("/state"), Path::new("/tmp/../etc/passwd"));
         // normalised to /etc/passwd, mirrored inside the backup tree
         assert_eq!(p, PathBuf::from("/state/backups/etc/passwd.bak"));
     }

@@ -136,8 +136,7 @@ impl LspClient {
 
         let (tx, rx) = channel::<OutMsg>();
         let (ev_tx, ev_rx) = channel::<LspEvent>();
-        let pending: Arc<Mutex<HashMap<i64, PendingKind>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let pending: Arc<Mutex<HashMap<i64, PendingKind>>> = Arc::new(Mutex::new(HashMap::new()));
 
         // Writer thread: owns stdin exclusively.
         let writer_tx = tx.clone();
@@ -161,12 +160,7 @@ impl LspClient {
                 loop {
                     match read_message(&mut reader) {
                         Ok(Some(value)) => {
-                            dispatch(
-                                &value,
-                                &pending,
-                                &ev_tx2,
-                                &writer_for_replies,
-                            );
+                            dispatch(&value, &pending, &ev_tx2, &writer_for_replies);
                         }
                         Ok(None) => {
                             let _ = ev_tx2.send(LspEvent::ServerExited(
@@ -214,14 +208,12 @@ impl LspClient {
         }));
     }
 
-    fn send_request(
-        &self,
-        kind: PendingKind,
-        method: &str,
-        params: Value,
-    ) -> Option<i64> {
+    fn send_request(&self, kind: PendingKind, method: &str, params: Value) -> Option<i64> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        self.pending.lock().unwrap().insert(id, kind);
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, kind);
         self.send_raw(json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -344,7 +336,8 @@ impl LspClient {
     }
 
     fn kill_child(&self) {
-        if let Some(mut child) = self.child.lock().unwrap().take() {
+        let mut slot = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut child) = slot.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -394,15 +387,18 @@ fn dispatch(
     let Some(id) = value.get("id").and_then(Value::as_i64) else {
         return;
     };
-    let Some(kind) = pending.lock().unwrap().remove(&id) else {
+    let Some(kind) = pending
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&id)
+    else {
         return;
     };
     let result = value.get("result").cloned().unwrap_or(Value::Null);
     match kind {
         PendingKind::Initialize => {
             let _ = writer.send(OutMsg::Raw(
-                json!({"jsonrpc":"2.0","method":"initialized","params":{}})
-                    .to_string(),
+                json!({"jsonrpc":"2.0","method":"initialized","params":{}}).to_string(),
             ));
             let _ = events.send(LspEvent::Initialized);
         }
@@ -433,10 +429,7 @@ fn dispatch(
 fn parse_position(v: &Value) -> LspPosition {
     LspPosition {
         line: v.get("line").and_then(Value::as_u64).unwrap_or(0) as u32,
-        character: v
-            .get("character")
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as u32,
+        character: v.get("character").and_then(Value::as_u64).unwrap_or(0) as u32,
     }
 }
 
@@ -463,10 +456,7 @@ fn parse_diagnostic(v: &Value) -> Option<Diagnostic> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
-        source: v
-            .get("source")
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        source: v.get("source").and_then(Value::as_str).map(str::to_string),
     })
 }
 
@@ -544,14 +534,15 @@ fn parse_completion_items(v: &Value) -> Vec<CompletionItem> {
             let text_edit = item.get("textEdit");
             Some(CompletionItem {
                 label,
-                insert_text: item.get("insertText").and_then(Value::as_str).map(str::to_string),
+                insert_text: item
+                    .get("insertText")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
                 new_text: text_edit
                     .and_then(|t| t.get("newText"))
                     .and_then(Value::as_str)
                     .map(str::to_string),
-                range: text_edit
-                    .and_then(|t| t.get("range"))
-                    .map(parse_range),
+                range: text_edit.and_then(|t| t.get("range")).map(parse_range),
             })
         })
         .collect()
@@ -617,9 +608,8 @@ pub fn read_message<R: BufRead>(r: &mut R) -> io::Result<Option<Value>> {
             }
         }
     }
-    let len = content_length.ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidData, "missing Content-Length")
-    })?;
+    let len = content_length
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing Content-Length"))?;
     let mut buf = vec![0u8; len];
     r.read_exact(&mut buf)?;
     let value: Value = serde_json::from_slice(&buf)
@@ -634,8 +624,9 @@ pub fn uri_from_path(path: &Path) -> String {
     let mut out = String::from("file://");
     for &b in s.as_bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/'
-            | b':' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -650,10 +641,7 @@ pub fn path_from_uri(uri: &str) -> Option<PathBuf> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(
-                std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?,
-                16,
-            ) {
+            if let Ok(v) = u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?, 16) {
                 decoded.push(v);
                 i += 3;
                 continue;
@@ -662,7 +650,9 @@ pub fn path_from_uri(uri: &str) -> Option<PathBuf> {
         decoded.push(bytes[i]);
         i += 1;
     }
-    Some(PathBuf::from(String::from_utf8_lossy(&decoded).into_owned()))
+    Some(PathBuf::from(
+        String::from_utf8_lossy(&decoded).into_owned(),
+    ))
 }
 
 /// Rope char offset -> LSP position (line, UTF-16 units in line).
@@ -744,8 +734,26 @@ mod tests {
         assert_eq!(offset_to_position(&rope, 2).character, 2);
         assert_eq!(offset_to_position(&rope, 3).character, 4);
         assert_eq!(offset_to_position(&rope, 4).line, 1);
-        assert_eq!(position_to_offset(&rope, LspPosition { line: 0, character: 4 }), 3);
-        assert_eq!(position_to_offset(&rope, LspPosition { line: 0, character: 2 }), 2);
+        assert_eq!(
+            position_to_offset(
+                &rope,
+                LspPosition {
+                    line: 0,
+                    character: 4
+                }
+            ),
+            3
+        );
+        assert_eq!(
+            position_to_offset(
+                &rope,
+                LspPosition {
+                    line: 0,
+                    character: 2
+                }
+            ),
+            2
+        );
     }
 
     #[test]

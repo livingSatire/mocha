@@ -123,25 +123,63 @@ impl Theme {
     }
 
     // Role accessors (the mapping described in the module docs).
-    pub fn keyword_color(&self) -> Color { self.mauve }
-    pub fn function_color(&self) -> Color { self.blue }
-    pub fn type_color(&self) -> Color { self.yellow }
-    pub fn string_color(&self) -> Color { self.green }
-    pub fn number_color(&self) -> Color { self.peach }
-    pub fn operator_color(&self) -> Color { self.sky }
-    pub fn macro_color(&self) -> Color { self.teal }
-    pub fn error_color(&self) -> Color { self.red }
-    pub fn warning_color(&self) -> Color { self.yellow }
-    pub fn info_color(&self) -> Color { self.sapphire }
-    pub fn cursor_color(&self) -> Color { self.rosewater }
-    pub fn comment_color(&self) -> Color { self.overlay0 }
-    pub fn selection_bg(&self) -> Color { self.surface0 }
-    pub fn inactive_selection_bg(&self) -> Color { self.surface1 }
-    pub fn border_color(&self) -> Color { self.crust }
-    pub fn sidebar_bg(&self) -> Color { self.mantle }
-    pub fn status_bg(&self) -> Color { self.mantle }
-    pub fn default_text(&self) -> Color { self.text }
-    pub fn secondary_text(&self) -> Color { self.subtext0 }
+    pub fn keyword_color(&self) -> Color {
+        self.mauve
+    }
+    pub fn function_color(&self) -> Color {
+        self.blue
+    }
+    pub fn type_color(&self) -> Color {
+        self.yellow
+    }
+    pub fn string_color(&self) -> Color {
+        self.green
+    }
+    pub fn number_color(&self) -> Color {
+        self.peach
+    }
+    pub fn operator_color(&self) -> Color {
+        self.sky
+    }
+    pub fn macro_color(&self) -> Color {
+        self.teal
+    }
+    pub fn error_color(&self) -> Color {
+        self.red
+    }
+    pub fn warning_color(&self) -> Color {
+        self.yellow
+    }
+    pub fn info_color(&self) -> Color {
+        self.sapphire
+    }
+    pub fn cursor_color(&self) -> Color {
+        self.rosewater
+    }
+    pub fn comment_color(&self) -> Color {
+        self.overlay0
+    }
+    pub fn selection_bg(&self) -> Color {
+        self.surface0
+    }
+    pub fn inactive_selection_bg(&self) -> Color {
+        self.surface1
+    }
+    pub fn border_color(&self) -> Color {
+        self.crust
+    }
+    pub fn sidebar_bg(&self) -> Color {
+        self.mantle
+    }
+    pub fn status_bg(&self) -> Color {
+        self.mantle
+    }
+    pub fn default_text(&self) -> Color {
+        self.text
+    }
+    pub fn secondary_text(&self) -> Color {
+        self.subtext0
+    }
 
     /// Map a tree-sitter highlight capture name (e.g. "keyword.control",
     /// "string.special", "type.builtin") to a role colour.
@@ -161,10 +199,7 @@ impl Theme {
             self.string_color()
         } else if c.starts_with("number") || c.starts_with("constant") {
             self.number_color()
-        } else if c.starts_with("type")
-            || c.starts_with("namespace")
-            || c.starts_with("module")
-        {
+        } else if c.starts_with("type") || c.starts_with("namespace") || c.starts_with("module") {
             self.type_color()
         } else if c.starts_with("function") || c.starts_with("method") {
             self.function_color()
@@ -176,9 +211,7 @@ impl Theme {
             self.secondary_text()
         } else if c.starts_with("label") {
             self.operator_color()
-        } else if c.starts_with("variable.builtin")
-            || c.starts_with("variable.parameter")
-        {
+        } else if c.starts_with("variable.builtin") || c.starts_with("variable.parameter") {
             self.secondary_text()
         } else {
             self.default_text()
