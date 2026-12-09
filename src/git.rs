@@ -410,6 +410,13 @@ impl GitState {
         } else if self.selected >= len {
             self.selected = len - 1;
         }
+        // land on the first entry rather than a section header
+        let rows = self.rows();
+        if matches!(rows.get(self.selected), Some(GitRow::Entry { .. }) | None) {
+            // already on an entry (or no rows): keep
+        } else if let Some(idx) = rows.iter().position(|r| matches!(r, GitRow::Entry { .. })) {
+            self.selected = idx;
+        }
     }
 
     pub fn rows(&self) -> Vec<GitRow> {
