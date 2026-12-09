@@ -148,25 +148,32 @@ pub fn parse_status_z(bytes: &[u8]) -> GitStatus {
 
 // ----- command runners -----
 
+/// First non-empty stderr line, trimmed, for display in the status bar.
+fn first_error_line(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("git command failed")
+        .to_string()
+}
+
+/// Success: trimmed stdout. Failure: the first stderr line.
+fn output_result(output: std::process::Output) -> Result<String, String> {
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_string())
+    } else {
+        Err(first_error_line(&output.stderr))
+    }
+}
+
 fn run_git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
     let output = Command::new("git")
         .current_dir(dir)
         .args(args)
         .output()
         .map_err(|e| format!("cannot run git: {e} (is git installed?)"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    if output.status.success() {
-        Ok(stdout.trim_end().to_string())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        let first = stderr
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("git command failed")
-            .to_string();
-        Err(first)
-    }
+    output_result(output)
 }
 
 fn run_git_paths(root: &Path, args: &[&str], paths: &[PathBuf]) -> Result<String, String> {
@@ -178,18 +185,7 @@ fn run_git_paths(root: &Path, args: &[&str], paths: &[PathBuf]) -> Result<String
         .args(paths)
         .output()
         .map_err(|e| format!("cannot run git: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    if output.status.success() {
-        Ok(stdout.trim_end().to_string())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        Err(stderr
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("git command failed")
-            .to_string())
-    }
+    output_result(output)
 }
 
 fn run_git(root: &Path, args: &[&str]) -> Result<String, String> {
@@ -199,18 +195,7 @@ fn run_git(root: &Path, args: &[&str]) -> Result<String, String> {
         .args(args)
         .output()
         .map_err(|e| format!("cannot run git: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    if output.status.success() {
-        Ok(stdout.trim_end().to_string())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        Err(stderr
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("git command failed")
-            .to_string())
-    }
+    output_result(output)
 }
 
 pub fn discover_repo(start: &Path) -> Option<PathBuf> {
@@ -231,13 +216,7 @@ pub fn load_status(repo_root: &Path) -> Result<GitStatus, String> {
         .output()
         .map_err(|e| format!("cannot run git: {e}"))?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        return Err(stderr
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("git status failed")
-            .to_string());
+        return Err(first_error_line(&output.stderr));
     }
     Ok(parse_status_z(&output.stdout))
 }
@@ -410,7 +389,7 @@ impl GitState {
         } else if self.selected >= len {
             self.selected = len - 1;
         }
-        // land on the first entry rather than a section header
+        // Selection starts on the first entry row when it sits on a header.
         let rows = self.rows();
         if matches!(rows.get(self.selected), Some(GitRow::Entry { .. }) | None) {
             // already on an entry (or no rows): keep

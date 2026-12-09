@@ -1,6 +1,6 @@
-//! Terminal setup/teardown: disables XON/XOFF flow control (IXON) so
-//! Ctrl+S and Ctrl+Q reach the application instead of freezing output,
-//! and restores the original termios on exit, including on panic.
+//! Terminal setup/teardown: disables XON/XOFF flow control (IXON);
+//! Ctrl+S and Ctrl+Q arrive as key events without pausing output.
+//! The original termios settings are restored on exit and on panic.
 
 use std::io::{self, Write};
 use std::sync::Mutex;

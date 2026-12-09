@@ -203,6 +203,7 @@ pub struct App {
     pub last_git_area: Option<Rect>,
     pub last_git_start: usize,
     pub last_term_area: Option<Rect>,
+    last_click: Option<(Instant, u16, u16)>,
 }
 
 impl App {
@@ -284,6 +285,7 @@ impl App {
             last_git_area: None,
             last_git_start: 0,
             last_term_area: None,
+            last_click: None,
         };
         app.git.refresh(&app.project_root.clone());
 
@@ -1542,10 +1544,7 @@ impl App {
         for f in files {
             if let Some(idx) = self.tab_index_for_path(&f) {
                 total += search::replace_all_in_editor(
-                    {
-                        let idx2 = idx;
-                        &mut self.tabs[idx2].editor
-                    },
+                    &mut self.tabs[idx].editor,
                     query,
                     replacement,
                     use_regex,
@@ -2593,8 +2592,6 @@ impl App {
     // ----- mouse -----
 
     pub fn on_mouse(&mut self, mouse: MouseEvent) {
-        let pos = mouse.column == 0 && mouse.row == 0 && mouse.kind == MouseEventKind::Moved;
-        let _ = pos;
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => self.mouse_down_left(mouse),
             MouseEventKind::Down(MouseButton::Middle) => {
@@ -2615,6 +2612,7 @@ impl App {
                     }
                 }
             }
+            MouseEventKind::Drag(MouseButton::Left) => self.mouse_drag_left(mouse),
             MouseEventKind::ScrollUp => self.mouse_scroll(mouse, -3),
             MouseEventKind::ScrollDown => self.mouse_scroll(mouse, 3),
             _ => {}
@@ -2731,12 +2729,53 @@ impl App {
                 && mouse.row < area.y + area.height
             {
                 self.focus = Focus::Editor;
-                let editor = self.active_editor_mut();
-                let line = editor.scroll_line + (mouse.row - area.y) as usize;
-                let disp = editor.scroll_col + (mouse.column - area.x) as usize;
-                let off = editor.offset_at_display_col(line, disp);
-                editor.place_cursor(off, mouse.modifiers.contains(KeyModifiers::SHIFT));
+                let is_double = matches!(
+                    self.last_click,
+                    Some((t, c, r))
+                        if c == mouse.column
+                            && r == mouse.row
+                            && t.elapsed() <= Duration::from_millis(400)
+                );
+                if is_double {
+                    self.last_click = None;
+                    let editor = self.active_editor_mut();
+                    let line = editor.scroll_line + (mouse.row - area.y) as usize;
+                    let disp = editor.scroll_col + (mouse.column - area.x) as usize;
+                    let off = editor.offset_at_display_col(line, disp);
+                    let (s, e) = crate::editor::word_range_at(editor.rope(), off);
+                    editor.place_cursor(e, false);
+                    editor.cursor.anchor = Some(s);
+                    editor.history_break();
+                } else {
+                    self.last_click = Some((Instant::now(), mouse.column, mouse.row));
+                    let editor = self.active_editor_mut();
+                    let line = editor.scroll_line + (mouse.row - area.y) as usize;
+                    let disp = editor.scroll_col + (mouse.column - area.x) as usize;
+                    let off = editor.offset_at_display_col(line, disp);
+                    editor.place_cursor(off, mouse.modifiers.contains(KeyModifiers::SHIFT));
+                }
             }
+        }
+    }
+
+    /// Dragging in the editor extends the selection from the click point.
+    fn mouse_drag_left(&mut self, mouse: MouseEvent) {
+        if self.focus != Focus::Editor {
+            return;
+        }
+        let Some(area) = self.last_editor_area else {
+            return;
+        };
+        if mouse.column >= area.x
+            && mouse.column < area.x + area.width
+            && mouse.row >= area.y
+            && mouse.row < area.y + area.height
+        {
+            let editor = self.active_editor_mut();
+            let line = editor.scroll_line + (mouse.row - area.y) as usize;
+            let disp = editor.scroll_col + (mouse.column - area.x) as usize;
+            let off = editor.offset_at_display_col(line, disp);
+            editor.place_cursor(off, true);
         }
     }
 
@@ -2881,7 +2920,7 @@ mod tests {
         assert_eq!(app.active_editor().buffer().to_string_all(), "hello\n");
         app.next_tab();
         assert_eq!(app.active_editor().buffer().to_string_all(), "world\n");
-        // re-opening an already-open file activates instead of duplicating
+        // Re-opening an already-open file activates its existing tab.
         let p = app.tabs[0].path().unwrap().to_path_buf();
         app.open_file(&p);
         assert_eq!(app.tabs.len(), 2);

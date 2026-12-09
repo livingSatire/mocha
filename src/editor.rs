@@ -2,9 +2,9 @@
 //! history. Every mutation goes through `apply_edit` so history, the dirty
 //! flag, the version counter (highlight/LSP), and the cursor stay in sync.
 //!
-//! Display-column math lives here because it needs the rope plus tab width:
-//! wide (CJK/emoji) characters occupy 2 cells, combining/control chars 0,
-//! tabs advance to the next multiple of `tab_width`.
+//! Display-column conversions over the rope: wide (CJK/emoji) characters
+//! occupy 2 cells, combining/control chars 0, tabs advance to the next
+//! multiple of `tab_width`.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -56,6 +56,55 @@ pub fn display_width_str(s: &str, start_col: usize, tab_width: usize) -> usize {
         col += char_display_width(c, col, tab_width);
     }
     col - start_col
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CharClass {
+    Word,
+    Space,
+    Punct,
+}
+
+fn char_class(c: char) -> CharClass {
+    if c.is_alphanumeric() || c == '_' {
+        CharClass::Word
+    } else if c == ' ' || c == '\t' {
+        CharClass::Space
+    } else {
+        CharClass::Punct
+    }
+}
+
+/// Char range of the contiguous run (word / whitespace / punctuation)
+/// containing `offset`, for double-click selection. An offset at the
+/// very end selects the run before it.
+pub fn word_range_at(rope: &Rope, offset: usize) -> (usize, usize) {
+    let len = rope.len_chars();
+    if len == 0 {
+        return (0, 0);
+    }
+    let mut idx = offset.min(len - 1);
+    if rope.char(idx) == '\n' && idx > 0 {
+        idx -= 1;
+    }
+    let class = char_class(rope.char(idx));
+    let mut start = idx;
+    while start > 0 {
+        let c = rope.char(start - 1);
+        if c == '\n' || char_class(c) != class {
+            break;
+        }
+        start -= 1;
+    }
+    let mut end = idx + 1;
+    while end < len {
+        let c = rope.char(end);
+        if c == '\n' || char_class(c) != class {
+            break;
+        }
+        end += 1;
+    }
+    (start, end)
 }
 
 pub struct Editor {
@@ -195,9 +244,9 @@ impl Editor {
         end
     }
 
-    /// Record the visible size. Deliberately does NOT force the cursor
-    /// into view: mouse-wheel scrolling may move the viewport away from
-    /// the cursor (movement keys re-centre via `ensure_cursor_visible`).
+    /// Record the visible size without moving the scroll position.
+    /// Movement keys call `ensure_cursor_visible`; wheel scrolling can
+    /// therefore move the viewport away from the cursor.
     pub fn set_viewport(&mut self, rows: usize, cols: usize) {
         self.viewport_rows = rows.max(1);
         self.viewport_cols = cols.max(1);
@@ -748,6 +797,16 @@ mod tests {
         let e = ed("a\tb");
         // 'a' col1, tab to col4 (tab_width 4), 'b' at col 4
         assert_eq!(e.display_col_of_offset(2), 4);
+    }
+
+    #[test]
+    fn double_click_ranges() {
+        let rope = Rope::from_str("foo bar-baz  qux");
+        assert_eq!(word_range_at(&rope, 1), (0, 3)); // word
+        assert_eq!(word_range_at(&rope, 3), (3, 4)); // space
+        assert_eq!(word_range_at(&rope, 7), (7, 8)); // punctuation
+        assert_eq!(word_range_at(&rope, 9), (8, 11)); // baz
+        assert_eq!(word_range_at(&rope, 16), (13, 16)); // end-of-text selects the last run
     }
 
     #[test]

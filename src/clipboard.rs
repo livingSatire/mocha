@@ -51,8 +51,8 @@ fn spawn_detached(program: &str, args: &[&str], text: &str) -> bool {
             if let Some(mut stdin) = child.stdin.take() {
                 let _ = stdin.write_all(text.as_bytes());
             }
-            // Deliberately not waited on: wl-copy/xclip daemonise or fork
-            // to own the selection; a lingering child must not block us.
+            // The helper runs detached: stdin is written and the child
+            // handle dropped without waiting for exit.
             true
         }
         Err(_) => false,

@@ -4,10 +4,9 @@
 //! fully configurable via the theme/config.
 //!
 //! The Bash grammar also serves POSIX shell (`.sh` files and `sh`
-//! shebangs). Difference to be aware of: tree-sitter's bash grammar accepts
-//! bashisms in those files instead of enforcing POSIX mode, and `sh`-specific
-//! constructs highlight like bash. Highlighting is purely cosmetic, so this
-//! has no semantic effect — recorded here and in the README.
+//! shebangs): bash-specific syntax is accepted in those files, and
+//! `sh` constructs highlight like Bash. Highlighting is cosmetic only
+//! and carries no semantic checks.
 
 use std::collections::HashMap;
 use std::path::Path;

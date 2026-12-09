@@ -2,8 +2,8 @@
 //!
 //! VS Code-style tabs/explorer/finder/LSP, driven nano-style: Ctrl-letter
 //! commands with an always-visible shortcut bar at the bottom of the
-//! screen (`^G` opens the full help). Built milestone by milestone; see
-//! CHANGELOG.md.
+//! screen (`^G` opens the full help). See CHANGELOG.md for the feature
+//! history.
 
 mod app;
 mod backup;

@@ -2,10 +2,9 @@
 //!
 //! No async runtime: one writer thread owns stdin, one reader thread owns
 //! stdout and forwards typed events over an mpsc channel; the UI polls
-//! events each tick. The server's stderr is redirected to a log file in
-//! the state directory — it must never reach the TUI. Spawn failure or
-//! server exit surfaces as `Err`/`LspEvent::ServerExited`; the editor
-//! itself never crashes because of the server.
+//! events each tick. The server's stderr goes to a log file in the state
+//! directory. Spawn failure returns `Err`; a later server exit arrives
+//! as `LspEvent::ServerExited` and editing continues without LSP.
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;

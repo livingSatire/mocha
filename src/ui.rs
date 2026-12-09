@@ -3,8 +3,8 @@
 //!
 //! Background discipline (spec): the editor area is never given a solid
 //! background — no `Style::bg` on the editor block, paragraph, or lines —
-//! deliberately leaving default-background cells unset so the terminal's
-//! own transparency/blur shows through. Solid fills appear only in the
+//! leaving default-background cells unset; the terminal's own
+//! transparency/blur shows through those cells. Solid fills appear only in the
 //! sidebar (Mantle), the status/shortcut bars (Mantle), and selection
 //! spans (Surface0). Borders and gutters use Crust as a *foreground*.
 
@@ -491,7 +491,8 @@ fn draw_editor(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
         .title(title)
         .title_style(Style::default().fg(theme.secondary_text()))
         .border_style(Style::default().fg(border_color));
-    // NOTE: no .style(bg) anywhere in the editor — transparent by design.
+    // The editor block carries no background style; empty cells use the
+    // terminal's default background.
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
@@ -1214,8 +1215,8 @@ Bottom panel — Git (Alt+G) and integrated Terminal (Alt+T):
        ^C interrupts, Alt+` hides the panel, Alt+G jumps to Git.
        If the shell exits, Enter or r restarts it.
 
-Mouse: click tabs/explorer/editor/panel, Shift+click extends selection,
-wheel scrolls. ^B toggles the explorer at any time.
+Mouse: click tabs/explorer/editor/panel, drag in the editor to select,
+double-click selects a word, wheel scrolls. ^B toggles the explorer.
 ";
 
 #[cfg(test)]
