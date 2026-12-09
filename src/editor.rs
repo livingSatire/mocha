@@ -334,6 +334,44 @@ impl Editor {
         );
     }
 
+    /// Apply several disjoint edits as ONE undo step. The edits are
+    /// collapsed into a single spanning edit (first.start..last.end), so
+    /// undo/redo are correct regardless of replacement lengths.
+    /// Used by replace-all and LSP rename.
+    pub fn apply_edits_group(&mut self, mut edits: Vec<Edit>, cursor_after: usize) {
+        if edits.is_empty() {
+            return;
+        }
+        edits.sort_by_key(|e| std::cmp::Reverse(e.start));
+        let start = edits.last().unwrap().start;
+        let end = edits
+            .iter()
+            .map(|e| e.start + e.removed_len())
+            .max()
+            .unwrap_or(start);
+        let removed = self.buffer.text_range(start, end);
+        let mut seg: Vec<char> = removed.chars().collect();
+        for e in &edits {
+            let s = e.start - start;
+            let en = s + e.removed_len();
+            seg.splice(s..en, e.inserted.chars());
+        }
+        let inserted: String = seg.into_iter().collect();
+        self.apply_edit(
+            Edit {
+                start,
+                removed,
+                inserted,
+            },
+            EditKind::Other,
+            cursor_after.min(start + self.buffer.len_chars()),
+        );
+    }
+
+    pub fn history_break(&mut self) {
+        self.history.break_coalescing();
+    }
+
     pub fn copy_text(&self) -> Option<String> {
         self.cursor
             .selection()
