@@ -212,7 +212,10 @@ fn draw_bottom_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme
         app.last_panel_close_rect = None;
         return;
     }
-    let border_color = if matches!(app.focus, Focus::Git | Focus::Terminal) {
+    let border_color = if matches!(
+        app.focus,
+        Focus::Git | Focus::Terminal | Focus::Problems | Focus::Todo
+    ) {
         theme.cursor_color()
     } else {
         theme.border_color()
@@ -225,33 +228,31 @@ fn draw_bottom_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme
     let parts = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(inner);
     let (header, content) = (parts[0], parts[1]);
 
-    // header: Terminal / Git tabs on the left, branch info + close on right
-    let term_label = " Terminal ";
-    let git_label = " Git ";
-    let tab_style = |active: bool, theme: &Theme| {
-        if active {
+    // Header: pane tabs on the left, a summary on the right, close at the edge.
+    let tabs: [(&str, BottomTab); 4] = [
+        (" Terminal ", BottomTab::Terminal),
+        (" Git ", BottomTab::Git),
+        (" Problems ", BottomTab::Problems),
+        (" TODO ", BottomTab::Todo),
+    ];
+    let mut header_spans: Vec<Span> = Vec::new();
+    let mut used: u16 = 0;
+    app.last_bottom_tab_rects.clear();
+    for (label, tab) in tabs {
+        let w = display_width_str(label, 0, 4) as u16;
+        let clipped = w.min(header.width.saturating_sub(used));
+        app.last_bottom_tab_rects
+            .push(Rect::new(header.x + used, header.y, clipped, 1));
+        let style = if app.bottom_tab == tab {
             Style::default().fg(theme.cursor_color()).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme.secondary_text())
-        }
-    };
-    let term_w = display_width_str(term_label, 0, 4) as u16;
-    let git_w = display_width_str(git_label, 0, 4) as u16;
-    app.last_bottom_tab_rects = vec![
-        Rect::new(header.x, header.y, term_w.min(header.width), 1),
-        Rect::new(
-            header.x + term_w,
-            header.y,
-            git_w.min(header.width.saturating_sub(term_w)),
-            1,
-        ),
-    ];
+        };
+        header_spans.push(Span::styled(label, style));
+        used += w;
+    }
     let close_x = header.x + header.width.saturating_sub(1);
     app.last_panel_close_rect = Some(Rect::new(close_x, header.y, 1, 1));
-    let mut header_spans = vec![
-        Span::styled(term_label, tab_style(app.bottom_tab == BottomTab::Terminal, theme)),
-        Span::styled(git_label, tab_style(app.bottom_tab == BottomTab::Git, theme)),
-    ];
     let right_text = match app.bottom_tab {
         BottomTab::Git => match (&app.git.error, &app.git.status) {
             (Some(_), None) => "not a repository".to_string(),
@@ -274,8 +275,16 @@ fn draw_bottom_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme
             Some(t) => t.shell_name.clone(),
             None => "shell".to_string(),
         },
+        BottomTab::Problems => {
+            let n = app.problems().len();
+            if n == 0 {
+                "no problems".to_string()
+            } else {
+                format!("{n} problem(s)")
+            }
+        }
+        BottomTab::Todo => format!("{} marker(s)", app.todo_matches.len()),
     };
-    let used = term_w + git_w;
     let right_w = display_width_str(&right_text, 0, 4) as u16;
     if header.width > used + right_w + 2 {
         let pad = header.width - used - right_w - 1;
@@ -291,7 +300,147 @@ fn draw_bottom_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme
     match app.bottom_tab {
         BottomTab::Git => draw_git_panel(frame, content, app, theme),
         BottomTab::Terminal => draw_terminal_panel(frame, content, app, theme),
+        BottomTab::Problems => draw_problems_panel(frame, content, app, theme),
+        BottomTab::Todo => draw_todo_panel(frame, content, app, theme),
     }
+}
+
+fn draw_problems_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+    app.last_problems_area = Some(area);
+    if area.height == 0 {
+        return;
+    }
+    let items = app.problems();
+    if items.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "No problems",
+                Style::default().fg(theme.green),
+            ))),
+            area,
+        );
+        app.last_problems_start = 0;
+        return;
+    }
+    let root = app.project_root.clone();
+    let labels: Vec<(String, String, crate::lsp::LspSeverity)> = items
+        .iter()
+        .map(|p| {
+            let rel = match p.path.strip_prefix(&root) {
+                Ok(r) => r.display().to_string(),
+                Err(_) => p.path.display().to_string(),
+            };
+            (
+                format!(
+                    "{}:{}:{}",
+                    rel,
+                    p.range.start.line + 1,
+                    p.range.start.character + 1
+                ),
+                p.message.clone(),
+                p.severity,
+            )
+        })
+        .collect();
+    if app.problems_selected >= labels.len() {
+        app.problems_selected = labels.len() - 1;
+    }
+    let visible = area.height as usize;
+    if app.problems_selected < app.problems_scroll {
+        app.problems_scroll = app.problems_selected;
+    } else if visible > 0 && app.problems_selected >= app.problems_scroll + visible {
+        app.problems_scroll = app.problems_selected + 1 - visible;
+    }
+    let start = app.problems_scroll.min(labels.len().saturating_sub(1));
+    app.last_problems_start = start;
+    let mut lines: Vec<Line> = Vec::with_capacity(visible);
+    for (i, (loc, msg, sev)) in labels.iter().enumerate().skip(start).take(visible) {
+        let (icon, color) = match sev {
+            crate::lsp::LspSeverity::Error => ("✗", theme.error_color()),
+            crate::lsp::LspSeverity::Warning => ("⚠", theme.warning_color()),
+            crate::lsp::LspSeverity::Information => ("ℹ", theme.info_color()),
+            crate::lsp::LspSeverity::Hint => ("💡", theme.info_color()),
+        };
+        let selected = i == app.problems_selected;
+        let sev_style = if selected {
+            Style::default().fg(theme.text).bg(theme.selection_bg())
+        } else {
+            Style::default().fg(color)
+        };
+        let text_style = if selected {
+            Style::default().fg(theme.text).bg(theme.selection_bg()).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.text)
+        };
+        let msg_style = if selected {
+            text_style
+        } else {
+            Style::default().fg(theme.secondary_text())
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!("{icon} "), sev_style),
+            Span::styled(format!("{loc}  "), text_style),
+            Span::styled(msg.clone(), msg_style),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn draw_todo_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+    app.last_todo_area = Some(area);
+    if area.height == 0 {
+        return;
+    }
+    if app.todo_matches.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "No TODO/FIXME/HACK/XXX markers in the project",
+                Style::default().fg(theme.comment_color()),
+            ))),
+            area,
+        );
+        app.last_todo_start = 0;
+        return;
+    }
+    let root = app.project_root.clone();
+    let labels: Vec<String> = app
+        .todo_matches
+        .iter()
+        .map(|m| {
+            let rel = match m.path.strip_prefix(&root) {
+                Ok(r) => r.display().to_string(),
+                Err(_) => m.path.display().to_string(),
+            };
+            format!(
+                "{}:{}:{}  {}",
+                rel,
+                m.line_no + 1,
+                m.col + 1,
+                m.line_text.trim()
+            )
+        })
+        .collect();
+    if app.todo_selected >= labels.len() {
+        app.todo_selected = labels.len() - 1;
+    }
+    let visible = area.height as usize;
+    if app.todo_selected < app.todo_scroll {
+        app.todo_scroll = app.todo_selected;
+    } else if visible > 0 && app.todo_selected >= app.todo_scroll + visible {
+        app.todo_scroll = app.todo_selected + 1 - visible;
+    }
+    let start = app.todo_scroll.min(labels.len().saturating_sub(1));
+    app.last_todo_start = start;
+    let mut lines: Vec<Line> = Vec::with_capacity(visible);
+    for (i, label) in labels.iter().enumerate().skip(start).take(visible) {
+        let style = if i == app.todo_selected {
+            Style::default().fg(theme.text).bg(theme.selection_bg()).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.secondary_text())
+        };
+        lines.push(Line::from(Span::styled(label.clone(), style)));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn draw_git_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
@@ -832,6 +981,12 @@ fn draw_shortcuts(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
                 "Terminal: keys go to shell   ^C Interrupt   Alt+` Hide panel   \
                  Alt+G Git panel   F8 Cycle focus   F6 Editor"
             }
+            Focus::Problems => {
+                "↑↓ Move   Enter Jump to diagnostic   Esc Editor   (diagnostics come from rust-analyzer)"
+            }
+            Focus::Todo => {
+                "↑↓ Move   Enter Jump to marker   r Rescan   Esc Editor"
+            }
         },
     };
     let p = Paragraph::new(text)
@@ -1214,6 +1369,8 @@ Bottom panel — Git (Alt+G) and integrated Terminal (Alt+T):
        x discard (asks), l log, b checkout branch, r refresh
   Terminal: every key goes to your shell ($SHELL in a real PTY);
        ^C interrupts, Alt+` hides the panel, Alt+G jumps to Git.
+  Problems (Alt+O): LSP diagnostics list; Enter jumps to the location.
+  TODO (Alt+Y): TODO/FIXME/HACK/XXX markers in the project; Enter jumps.
        If the shell exits, Enter or r restarts it.
 
 Mouse: click tabs/explorer/editor/panel, drag in the editor to select,

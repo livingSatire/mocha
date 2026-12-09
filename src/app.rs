@@ -22,7 +22,7 @@ use crate::finder::FinderState;
 use crate::highlight::Highlighter;
 use crate::history::Edit;
 use crate::lsp::{
-    self, Diagnostic, LspClient, LspEvent, LspPosition, LspSeverity, TextEdit,
+    self, Diagnostic, LspClient, LspEvent, LspPosition, LspRange, LspSeverity, TextEdit,
 };
 use crate::search::{self, ProjectMatch, TextMatch};
 use crate::theme::Theme;
@@ -53,12 +53,25 @@ pub enum Focus {
     Explorer,
     Git,
     Terminal,
+    Problems,
+    Todo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BottomTab {
     Terminal,
     Git,
+    Problems,
+    Todo,
+}
+
+/// One row of the Problems panel: a diagnostic located in a file.
+#[derive(Debug, Clone)]
+pub struct ProblemItem {
+    pub path: PathBuf,
+    pub range: LspRange,
+    pub severity: LspSeverity,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,6 +218,16 @@ pub struct App {
     pub last_git_area: Option<Rect>,
     pub last_git_start: usize,
     pub last_term_area: Option<Rect>,
+    pub problems_selected: usize,
+    pub problems_scroll: usize,
+    pub todo_matches: Vec<ProjectMatch>,
+    pub todo_selected: usize,
+    pub todo_scroll: usize,
+    last_todo_refresh: Instant,
+    pub last_problems_area: Option<Rect>,
+    pub last_problems_start: usize,
+    pub last_todo_area: Option<Rect>,
+    pub last_todo_start: usize,
     last_click: Option<(Instant, u16, u16)>,
     pub recent_files: Vec<PathBuf>,
 }
@@ -289,6 +312,16 @@ impl App {
             last_git_area: None,
             last_git_start: 0,
             last_term_area: None,
+            problems_selected: 0,
+            problems_scroll: 0,
+            todo_matches: Vec::new(),
+            todo_selected: 0,
+            todo_scroll: 0,
+            last_todo_refresh: Instant::now(),
+            last_problems_area: None,
+            last_problems_start: 0,
+            last_todo_area: None,
+            last_todo_start: 0,
             last_click: None,
         };
         app.git.refresh(&app.project_root.clone());
@@ -516,49 +549,68 @@ impl App {
 
     // ----- bottom panel (git + terminal) -----
 
+    fn focus_for(tab: BottomTab) -> Focus {
+        match tab {
+            BottomTab::Git => Focus::Git,
+            BottomTab::Terminal => Focus::Terminal,
+            BottomTab::Problems => Focus::Problems,
+            BottomTab::Todo => Focus::Todo,
+        }
+    }
+
     pub fn toggle_bottom_panel(&mut self, tab: Option<BottomTab>) {
         if let Some(t) = tab {
             self.bottom_tab = t;
         }
         if self.bottom_open && tab.is_none() {
             self.bottom_open = false;
-            if matches!(self.focus, Focus::Git | Focus::Terminal) {
+            if matches!(
+                self.focus,
+                Focus::Git | Focus::Terminal | Focus::Problems | Focus::Todo
+            ) {
                 self.focus = Focus::Editor;
             }
             return;
         }
         self.bottom_open = true;
-        self.focus = match self.bottom_tab {
-            BottomTab::Git => Focus::Git,
-            BottomTab::Terminal => Focus::Terminal,
-        };
+        self.focus = Self::focus_for(self.bottom_tab);
         if self.bottom_tab == BottomTab::Git {
             self.refresh_git();
+        }
+        if self.bottom_tab == BottomTab::Todo
+            && self.last_todo_refresh.elapsed() > Duration::from_secs(10)
+        {
+            self.refresh_todos();
         }
     }
 
     pub fn open_bottom(&mut self, tab: BottomTab) {
         self.bottom_tab = tab;
         self.bottom_open = true;
-        self.focus = match tab {
-            BottomTab::Git => Focus::Git,
-            BottomTab::Terminal => Focus::Terminal,
-        };
+        self.focus = Self::focus_for(tab);
         if tab == BottomTab::Git {
             self.refresh_git();
         }
+        if tab == BottomTab::Todo
+            && self.last_todo_refresh.elapsed() > Duration::from_secs(10)
+        {
+            self.refresh_todos();
+        }
         if tab == BottomTab::Terminal {
-            self.term_error = None; // allow spawn retry
+            self.term_error = None;
         }
     }
 
-    /// F8: cycle Editor → Explorer → Git → Terminal (skipping hidden panes).
+    /// F8: cycle Editor → Explorer → Git → Terminal → Problems → TODO,
+    /// skipping the explorer while the sidebar is hidden.
     pub fn cycle_focus(&mut self) {
         let order = [
             Focus::Editor,
             Focus::Explorer,
             Focus::Git,
             Focus::Terminal,
+            Focus::Problems,
+            Focus::Todo,
         ];
         let cur = order.iter().position(|f| *f == self.focus).unwrap_or(0);
         for step in 1..=order.len() {
@@ -573,11 +625,123 @@ impl App {
                     self.open_bottom(BottomTab::Terminal);
                     return;
                 }
+                Focus::Problems => {
+                    self.open_bottom(BottomTab::Problems);
+                    return;
+                }
+                Focus::Todo => {
+                    self.open_bottom(BottomTab::Todo);
+                    return;
+                }
                 _ => {
                     self.focus = next;
                     return;
                 }
             }
+        }
+    }
+
+    /// All current diagnostics, sorted by path then position.
+    pub fn problems(&self) -> Vec<ProblemItem> {
+        problems_from(&self.diagnostics)
+    }
+
+    pub fn refresh_todos(&mut self) {
+        self.todo_matches = search::search_project(
+            &self.project_root.clone(),
+            r"\b(TODO|FIXME|HACK|XXX)\b",
+            true,
+        );
+        self.last_todo_refresh = Instant::now();
+        let len = self.todo_matches.len();
+        if len == 0 {
+            self.todo_selected = 0;
+        } else if self.todo_selected >= len {
+            self.todo_selected = len - 1;
+        }
+    }
+
+    fn move_problems(&mut self, delta: i32) {
+        let len = self.problems().len();
+        if len == 0 {
+            self.problems_selected = 0;
+            return;
+        }
+        let cur = self.problems_selected.min(len - 1) as i64;
+        self.problems_selected = (cur + delta as i64).clamp(0, len as i64 - 1) as usize;
+    }
+
+    fn move_todo(&mut self, delta: i32) {
+        let len = self.todo_matches.len();
+        if len == 0 {
+            self.todo_selected = 0;
+            return;
+        }
+        let cur = self.todo_selected.min(len - 1) as i64;
+        self.todo_selected = (cur + delta as i64).clamp(0, len as i64 - 1) as usize;
+    }
+
+    pub fn jump_to_problem(&mut self, index: usize) {
+        let Some(item) = self.problems().get(index).cloned() else {
+            return;
+        };
+        self.problems_selected = index;
+        self.open_file(&item.path);
+        let off = lsp::position_to_offset(self.active_editor().rope(), item.range.start);
+        self.active_editor_mut().place_cursor(off, false);
+        self.focus = Focus::Editor;
+    }
+
+    pub fn jump_to_todo(&mut self, index: usize) {
+        let Some(m) = self.todo_matches.get(index).cloned() else {
+            return;
+        };
+        self.open_file(&m.path);
+        let off = self
+            .active_editor()
+            .buffer()
+            .line_col_to_offset(m.line_no, m.col);
+        self.active_editor_mut().place_cursor(off, false);
+        self.focus = Focus::Editor;
+    }
+
+    fn problems_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Up => self.move_problems(-1),
+            KeyCode::Down => self.move_problems(1),
+            KeyCode::PageUp => self.move_problems(-10),
+            KeyCode::PageDown => self.move_problems(10),
+            KeyCode::Home => self.problems_selected = 0,
+            KeyCode::End => {
+                let len = self.problems().len();
+                self.problems_selected = len.saturating_sub(1);
+            }
+            KeyCode::Enter => {
+                let idx = self.problems_selected;
+                self.jump_to_problem(idx);
+            }
+            KeyCode::Esc => self.focus = Focus::Editor,
+            _ => {}
+        }
+    }
+
+    fn todo_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Up => self.move_todo(-1),
+            KeyCode::Down => self.move_todo(1),
+            KeyCode::PageUp => self.move_todo(-10),
+            KeyCode::PageDown => self.move_todo(10),
+            KeyCode::Home => self.todo_selected = 0,
+            KeyCode::End => {
+                self.todo_selected = self.todo_matches.len().saturating_sub(1);
+            }
+            KeyCode::Enter => {
+                let idx = self.todo_selected;
+                self.jump_to_todo(idx);
+            }
+            KeyCode::Char('r') => self.refresh_todos(),
+            KeyCode::Esc => self.focus = Focus::Editor,
+            _ => {}
         }
     }
 
@@ -954,6 +1118,14 @@ impl App {
             }
             KeyCode::Char('g') if alt => {
                 self.open_bottom(BottomTab::Git);
+                true
+            }
+            KeyCode::Char('o') if alt => {
+                self.open_bottom(BottomTab::Problems);
+                true
+            }
+            KeyCode::Char('y') if alt => {
+                self.open_bottom(BottomTab::Todo);
                 true
             }
             KeyCode::Char('t') if alt => true, // already in terminal
@@ -1401,6 +1573,13 @@ impl App {
             && self.git.needs_refresh(now, 5)
         {
             self.refresh_git();
+        }
+        if self.bottom_open
+            && self.bottom_tab == BottomTab::Todo
+            && matches!(self.overlay, Overlay::None)
+            && now.duration_since(self.last_todo_refresh) >= Duration::from_secs(10)
+        {
+            self.refresh_todos();
         }
         if now.duration_since(self.last_backup_check) >= Duration::from_secs(1) {
             self.last_backup_check = now;
@@ -2316,6 +2495,14 @@ impl App {
                 self.open_bottom(BottomTab::Git);
                 true
             }
+            KeyCode::Char('o') if alt => {
+                self.open_bottom(BottomTab::Problems);
+                true
+            }
+            KeyCode::Char('y') if alt => {
+                self.open_bottom(BottomTab::Todo);
+                true
+            }
             KeyCode::F(8) => {
                 self.cycle_focus();
                 true
@@ -2327,7 +2514,10 @@ impl App {
                         self.sidebar_visible = true;
                         self.focus_explorer();
                     }
-                    Focus::Git | Focus::Terminal => self.focus_editor(),
+                    Focus::Git
+                    | Focus::Terminal
+                    | Focus::Problems
+                    | Focus::Todo => self.focus_editor(),
                 }
                 true
             }
@@ -2373,6 +2563,8 @@ impl App {
             Focus::Editor => self.editor_key(key),
             Focus::Git => self.git_key(key),
             Focus::Terminal => self.terminal_key(key), // unreachable (handled above)
+            Focus::Problems => self.problems_key(key),
+            Focus::Todo => self.todo_key(key),
         }
     }
 
@@ -2774,7 +2966,9 @@ impl App {
                 if mouse.column >= r.x && mouse.column < r.x + r.width && mouse.row == r.y {
                     match idx {
                         0 => self.open_bottom(BottomTab::Terminal),
-                        _ => self.open_bottom(BottomTab::Git),
+                        1 => self.open_bottom(BottomTab::Git),
+                        2 => self.open_bottom(BottomTab::Problems),
+                        _ => self.open_bottom(BottomTab::Todo),
                     }
                     return;
                 }
@@ -2803,6 +2997,34 @@ impl App {
                         && mouse.row < area.y + area.height
                     {
                         self.focus = Focus::Terminal;
+                        return;
+                    }
+                }
+            }
+            if self.bottom_tab == BottomTab::Problems {
+                if let Some(area) = self.last_problems_area {
+                    if mouse.column >= area.x
+                        && mouse.column < area.x + area.width
+                        && mouse.row >= area.y
+                        && mouse.row < area.y + area.height
+                    {
+                        self.focus = Focus::Problems;
+                        let idx = self.last_problems_start + (mouse.row - area.y) as usize;
+                        self.jump_to_problem(idx);
+                        return;
+                    }
+                }
+            }
+            if self.bottom_tab == BottomTab::Todo {
+                if let Some(area) = self.last_todo_area {
+                    if mouse.column >= area.x
+                        && mouse.column < area.x + area.width
+                        && mouse.row >= area.y
+                        && mouse.row < area.y + area.height
+                    {
+                        self.focus = Focus::Todo;
+                        let idx = self.last_todo_start + (mouse.row - area.y) as usize;
+                        self.jump_to_todo(idx);
                         return;
                     }
                 }
@@ -2889,6 +3111,30 @@ impl App {
     }
 
     fn mouse_scroll(&mut self, mouse: MouseEvent, delta: i32) {
+        if self.bottom_open && self.bottom_tab == BottomTab::Problems {
+            if let Some(area) = self.last_problems_area {
+                if mouse.column >= area.x
+                    && mouse.column < area.x + area.width
+                    && mouse.row >= area.y
+                    && mouse.row < area.y + area.height
+                {
+                    self.move_problems(delta);
+                    return;
+                }
+            }
+        }
+        if self.bottom_open && self.bottom_tab == BottomTab::Todo {
+            if let Some(area) = self.last_todo_area {
+                if mouse.column >= area.x
+                    && mouse.column < area.x + area.width
+                    && mouse.row >= area.y
+                    && mouse.row < area.y + area.height
+                {
+                    self.move_todo(delta);
+                    return;
+                }
+            }
+        }
         if self.bottom_open && self.bottom_tab == BottomTab::Git {
             if let Some(area) = self.last_git_area {
                 if mouse.column >= area.x
@@ -2972,6 +3218,31 @@ pub fn resolve_explorer_target(parent: &Path, name: &str) -> Result<PathBuf, Str
         }
     }
     Ok(parent.join(p))
+}
+
+/// Flatten a diagnostics map into panel rows sorted by path/position.
+pub fn problems_from(map: &HashMap<String, Vec<Diagnostic>>) -> Vec<ProblemItem> {
+    let mut out: Vec<ProblemItem> = Vec::new();
+    for (uri, diags) in map {
+        let Some(path) = lsp::path_from_uri(uri) else {
+            continue;
+        };
+        for d in diags {
+            out.push(ProblemItem {
+                path: path.clone(),
+                range: d.range,
+                severity: d.severity,
+                message: d.message.clone(),
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then(a.range.start.line.cmp(&b.range.start.line))
+            .then(a.range.start.character.cmp(&b.range.start.character))
+    });
+    out
 }
 
 fn load_recent_files(state_dir: &Path) -> Vec<PathBuf> {
@@ -3072,6 +3343,45 @@ mod tests {
         assert_eq!(app.active_editor().cursor_line_col().0, 1); // clamped to last line
         assert!(app.goto_line_submit("0").is_err());
         assert!(app.goto_line_submit("x").is_err());
+    }
+
+    #[test]
+    fn problems_flattened_and_sorted() {
+        let mk = |line: u32, ch: u32, msg: &str| Diagnostic {
+            range: LspRange {
+                start: LspPosition { line, character: ch },
+                end: LspPosition { line, character: ch + 1 },
+            },
+            severity: LspSeverity::Error,
+            message: msg.to_string(),
+            source: None,
+        };
+        let mut map: HashMap<String, Vec<Diagnostic>> = HashMap::new();
+        map.insert(
+            "file:///b.rs".to_string(),
+            vec![mk(0, 0, "in-b")],
+        );
+        map.insert(
+            "file:///a.rs".to_string(),
+            vec![mk(5, 0, "second"), mk(1, 2, "first")],
+        );
+        let items = problems_from(&map);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].message, "first");
+        assert_eq!(items[2].message, "in-b");
+    }
+
+    #[test]
+    fn todo_scan_finds_markers() {
+        let mut app = test_app("todo");
+        std::fs::write(
+            app.project_root.join("markers.rs"),
+            "// TODO: fix this\nfn x() {} // FIXME later\n",
+        )
+        .unwrap();
+        app.refresh_todos();
+        assert_eq!(app.todo_matches.len(), 2);
+        assert_eq!(app.todo_matches[0].line_no, 0);
     }
 
     #[test]
