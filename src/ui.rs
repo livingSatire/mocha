@@ -817,7 +817,7 @@ fn draw_shortcuts(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         Overlay::None => match app.focus {
             Focus::Editor => {
                 "^S Save   ^Q Quit   ^P Open file   ^B Explorer   ^N New tab   \
-                 ^F Find   ^R Replace   ^K Cut line   ^G Help   ^` Panel   F8 Focus"
+                 ^F Find   ^R Replace   ^K Cut line   ^G Help   Alt+` Panel   F8 Focus"
             }
             Focus::Explorer => {
                 "↑↓ Move   Enter Open   → Expand   ← Collapse   n New file   \
@@ -828,7 +828,7 @@ fn draw_shortcuts(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
                  d Diff   c Commit   x Discard   l Log   b Branch   r Refresh   Esc Editor"
             }
             Focus::Terminal => {
-                "Terminal: keys go to shell   ^C Interrupt   ^` Hide panel   \
+                "Terminal: keys go to shell   ^C Interrupt   Alt+` Hide panel   \
                  Alt+G Git panel   F8 Cycle focus   F6 Editor"
             }
         },
@@ -1206,12 +1206,12 @@ LSP (rust-analyzer, when running — see status bar)
   Ctrl+Space ......... Completion
   F2 ................. Rename symbol (project-wide, undoable in open files)
 
-Bottom panel — Git (Alt+G) and integrated Terminal (Alt+T or ^`):
-  ^` ................. Show/hide bottom panel    F8 cycle pane focus
+Bottom panel — Git (Alt+G) and integrated Terminal (Alt+T):
+  Alt+` .............. Show/hide bottom panel    F8 cycle pane focus
   Git: Space/s stage, u unstage, a stage all, d diff, c commit,
        x discard (asks), l log, b checkout branch, r refresh
   Terminal: every key goes to your shell ($SHELL in a real PTY);
-       ^C interrupts, ^` hides the panel, Alt+G jumps to Git.
+       ^C interrupts, Alt+` hides the panel, Alt+G jumps to Git.
        If the shell exits, Enter or r restarts it.
 
 Mouse: click tabs/explorer/editor/panel, Shift+click extends selection,

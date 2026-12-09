@@ -931,7 +931,9 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
-            KeyCode::Char('`') if ctrl => {
+            // Alt+` (ESC prefix) is distinguishable; Ctrl+` alone sends the
+            // same byte as a plain backtick in non-kitty terminals.
+            KeyCode::Char('`') if ctrl || alt => {
                 self.toggle_bottom_panel(None);
                 true
             }
@@ -2201,7 +2203,7 @@ impl App {
                 self.new_untitled_tab();
                 true
             }
-            KeyCode::Char('`') if ctrl => {
+            KeyCode::Char('`') if ctrl || alt => {
                 self.toggle_bottom_panel(None);
                 true
             }
