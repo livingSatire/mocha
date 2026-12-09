@@ -6,6 +6,7 @@ mod config;
 mod editor;
 mod filetree;
 mod finder;
+mod highlight;
 mod history;
 mod search;
 mod term;
