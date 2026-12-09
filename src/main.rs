@@ -13,6 +13,7 @@ mod config;
 mod editor;
 mod filetree;
 mod finder;
+mod git;
 mod highlight;
 mod history;
 mod lsp;
