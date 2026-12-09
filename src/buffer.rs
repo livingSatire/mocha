@@ -79,6 +79,13 @@ impl Buffer {
         self.path.as_deref()
     }
 
+    /// Re-point the buffer at a new path without touching content
+    /// (used when the explorer renames an open file).
+    pub fn set_path(&mut self, path: PathBuf) {
+        self.path = Some(path);
+        self.untitled_label = None;
+    }
+
     pub fn rope(&self) -> &Rope {
         &self.rope
     }
@@ -136,12 +143,6 @@ impl Buffer {
             }
         }
         end
-    }
-
-    pub fn line_string(&self, line: usize) -> String {
-        let s = self.line_start_char(line);
-        let e = self.line_end_char(line);
-        self.text_range(s, e)
     }
 
     /// 0-based (line, char column) for a char offset.
@@ -226,7 +227,6 @@ mod tests {
         assert_eq!(b.offset_to_line_col(8), (2, 1));
         assert_eq!(b.line_col_to_offset(1, 99), 6); // clamped to line end
         assert_eq!(b.line_col_to_offset(99, 0), 7);
-        assert_eq!(b.line_string(1), "cde");
         assert_eq!(b.line_count(), 3);
     }
 
@@ -235,7 +235,7 @@ mod tests {
         let b = Buffer::untitled();
         assert_eq!(b.line_count(), 1);
         assert_eq!(b.offset_to_line_col(0), (0, 0));
-        assert_eq!(b.line_string(0), "");
+        assert_eq!(b.to_string_all(), "");
         assert_eq!(b.title(), "Untitled");
     }
 

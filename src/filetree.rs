@@ -94,6 +94,21 @@ impl FileTree {
         out
     }
 
+    /// Visible nodes with their tree depth (for indentation in the UI).
+    pub fn visible_with_depth(&self) -> Vec<(&TreeNode, usize)> {
+        fn walk<'a>(nodes: &'a [TreeNode], depth: usize, out: &mut Vec<(&'a TreeNode, usize)>) {
+            for n in nodes {
+                out.push((n, depth));
+                if n.is_dir && n.expanded {
+                    walk(&n.children, depth + 1, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.nodes, 0, &mut out);
+        out
+    }
+
     pub fn move_selection(&mut self, delta: i32) {
         let len = self.visible().len();
         if len == 0 {

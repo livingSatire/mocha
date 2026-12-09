@@ -104,6 +104,10 @@ impl Editor {
         self.buffer.path()
     }
 
+    pub fn set_path(&mut self, path: PathBuf) {
+        self.buffer.set_path(path);
+    }
+
     pub fn title(&self) -> String {
         self.buffer.title()
     }
@@ -173,10 +177,12 @@ impl Editor {
         end
     }
 
+    /// Record the visible size. Deliberately does NOT force the cursor
+    /// into view: mouse-wheel scrolling may move the viewport away from
+    /// the cursor (movement keys re-centre via `ensure_cursor_visible`).
     pub fn set_viewport(&mut self, rows: usize, cols: usize) {
         self.viewport_rows = rows.max(1);
         self.viewport_cols = cols.max(1);
-        self.ensure_cursor_visible();
     }
 
     pub fn ensure_cursor_visible(&mut self) {

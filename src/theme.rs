@@ -135,7 +135,6 @@ impl Theme {
     pub fn info_color(&self) -> Color { self.sapphire }
     pub fn cursor_color(&self) -> Color { self.rosewater }
     pub fn comment_color(&self) -> Color { self.overlay0 }
-    pub fn gutter_color(&self) -> Color { self.crust }
     pub fn selection_bg(&self) -> Color { self.surface0 }
     pub fn inactive_selection_bg(&self) -> Color { self.surface1 }
     pub fn border_color(&self) -> Color { self.crust }

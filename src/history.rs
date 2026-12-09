@@ -66,12 +66,6 @@ impl History {
         !self.redo_stack.is_empty()
     }
 
-    pub fn clear(&mut self) {
-        self.undo_stack.clear();
-        self.redo_stack.clear();
-        self.last_kind = None;
-    }
-
     /// Break coalescing (after cursor movement, save, etc.).
     pub fn break_coalescing(&mut self) {
         self.last_kind = None;
@@ -145,16 +139,6 @@ impl History {
             }
         }
         self.undo_stack.push(vec![edit]);
-    }
-
-    /// Push a pre-built group (e.g. replace-all, LSP rename, completion)
-    /// as a single undo step.
-    pub fn push_group(&mut self, group: Vec<Edit>) {
-        self.redo_stack.clear();
-        self.last_kind = None;
-        if !group.is_empty() {
-            self.undo_stack.push(group);
-        }
     }
 
     /// Pop the next undo group; caller applies inverses in reverse order.
