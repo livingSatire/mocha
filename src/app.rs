@@ -65,6 +65,125 @@ pub enum BottomTab {
     Todo,
 }
 
+/// A command-palette entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    OpenFinder,
+    GotoLine,
+    SaveFile,
+    SaveAll,
+    NewTab,
+    CloseTab,
+    ToggleSidebar,
+    FocusExplorer,
+    OpenGit,
+    OpenTerminal,
+    OpenProblems,
+    OpenTodo,
+    TogglePanel,
+    GitRefresh,
+    TodoRescan,
+    Help,
+    Hover,
+    Definition,
+    Completion,
+    RenameSymbol,
+}
+
+impl Command {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Command::OpenFinder => "Open File Finder",
+            Command::GotoLine => "Go to Line",
+            Command::SaveFile => "Save File",
+            Command::SaveAll => "Save All",
+            Command::NewTab => "New Tab",
+            Command::CloseTab => "Close Tab",
+            Command::ToggleSidebar => "Toggle Explorer Sidebar",
+            Command::FocusExplorer => "Focus Explorer",
+            Command::OpenGit => "Open Git Panel",
+            Command::OpenTerminal => "Open Terminal",
+            Command::OpenProblems => "Open Problems Panel",
+            Command::OpenTodo => "Open TODO Panel",
+            Command::TogglePanel => "Toggle Bottom Panel",
+            Command::GitRefresh => "Git: Refresh Status",
+            Command::TodoRescan => "TODO: Rescan Project",
+            Command::Help => "Show Shortcut Help",
+            Command::Hover => "Hover (LSP)",
+            Command::Definition => "Go to Definition (LSP)",
+            Command::Completion => "Completion (LSP)",
+            Command::RenameSymbol => "Rename Symbol (LSP)",
+        }
+    }
+
+    pub fn shortcut(&self) -> &'static str {
+        match self {
+            Command::OpenFinder => "^P",
+            Command::GotoLine => "Alt+L",
+            Command::SaveFile => "^S",
+            Command::SaveAll => "Alt+S",
+            Command::NewTab => "^N",
+            Command::CloseTab => "Alt+W",
+            Command::ToggleSidebar => "^B",
+            Command::FocusExplorer => "F6",
+            Command::OpenGit => "Alt+G",
+            Command::OpenTerminal => "Alt+T",
+            Command::OpenProblems => "Alt+O",
+            Command::OpenTodo => "Alt+Y",
+            Command::TogglePanel => "Alt+`",
+            Command::GitRefresh => "r (Git tab)",
+            Command::TodoRescan => "r (TODO tab)",
+            Command::Help => "^G",
+            Command::Hover => "Alt+H",
+            Command::Definition => "Ctrl+]",
+            Command::Completion => "Ctrl+Space",
+            Command::RenameSymbol => "F2",
+        }
+    }
+}
+
+/// Palette entries in display order: frequent actions first.
+pub fn command_items() -> Vec<Command> {
+    use Command::*;
+    vec![
+        OpenFinder,
+        SaveFile,
+        SaveAll,
+        GotoLine,
+        OpenGit,
+        OpenTerminal,
+        OpenProblems,
+        OpenTodo,
+        NewTab,
+        CloseTab,
+        ToggleSidebar,
+        FocusExplorer,
+        TogglePanel,
+        GitRefresh,
+        TodoRescan,
+        Hover,
+        Definition,
+        Completion,
+        RenameSymbol,
+        Help,
+    ]
+}
+
+/// Commands matching `query` by fuzzy score against their labels;
+/// an empty query returns every command in display order.
+pub fn palette_matches(query: &str) -> Vec<Command> {
+    let items = command_items();
+    if query.is_empty() {
+        return items;
+    }
+    let mut scored: Vec<(i32, Command)> = items
+        .iter()
+        .filter_map(|c| crate::finder::fuzzy_score(query, c.label()).map(|s| (s, *c)))
+        .collect();
+    scored.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+    scored.into_iter().map(|(_, c)| c).collect()
+}
+
 /// One row of the Problems panel: a diagnostic located in a file.
 #[derive(Debug, Clone)]
 pub struct ProblemItem {
@@ -168,6 +287,10 @@ pub enum Overlay {
     },
     GitLog {
         commits: Vec<crate::git::CommitInfo>,
+        selected: usize,
+    },
+    Palette {
+        query: String,
         selected: usize,
     },
     Input(InputState),
@@ -1128,6 +1251,13 @@ impl App {
                 self.open_bottom(BottomTab::Todo);
                 true
             }
+            KeyCode::Char('p') if alt => {
+                self.overlay = Overlay::Palette {
+                    query: String::new(),
+                    selected: 0,
+                };
+                true
+            }
             KeyCode::Char('t') if alt => true, // already in terminal
             _ => false,
         }
@@ -1184,6 +1314,14 @@ impl App {
         }
     }
 
+    pub fn open_goto_line(&mut self) {
+        let cur = self.active_editor().cursor_line_col().0 + 1;
+        self.overlay = Overlay::Input(InputState {
+            kind: InputKind::GotoLine,
+            value: format!("{cur}:"),
+        });
+    }
+
     /// Parse `line`, `line:col`, or `:col` (1-based) and move the cursor there.
     pub fn goto_line_submit(&mut self, input: &str) -> Result<(), String> {
         let s = input.trim();
@@ -1221,6 +1359,114 @@ impl App {
         editor.place_cursor(off, false);
         self.focus = Focus::Editor;
         Ok(())
+    }
+
+    pub fn execute_command(&mut self, cmd: Command) {
+        match cmd {
+            Command::OpenFinder => {
+                self.overlay = Overlay::Finder(FinderState::new_with_recent(
+                    &self.project_root.clone(),
+                    &self.recent_files.clone(),
+                ));
+            }
+            Command::GotoLine => self.open_goto_line(),
+            Command::SaveFile => self.save_current(),
+            Command::SaveAll => self.save_all(),
+            Command::NewTab => self.new_untitled_tab(),
+            Command::CloseTab => self.close_active_tab(),
+            Command::ToggleSidebar => self.toggle_sidebar(),
+            Command::FocusExplorer => {
+                self.sidebar_visible = true;
+                self.focus_explorer();
+            }
+            Command::OpenGit => self.open_bottom(BottomTab::Git),
+            Command::OpenTerminal => self.open_bottom(BottomTab::Terminal),
+            Command::OpenProblems => self.open_bottom(BottomTab::Problems),
+            Command::OpenTodo => self.open_bottom(BottomTab::Todo),
+            Command::TogglePanel => self.toggle_bottom_panel(None),
+            Command::GitRefresh => {
+                self.refresh_git();
+                self.set_status("Git status refreshed");
+            }
+            Command::TodoRescan => {
+                self.refresh_todos();
+                self.set_status(format!(
+                    "TODO scan: {} marker(s)",
+                    self.todo_matches.len()
+                ));
+            }
+            Command::Help => {
+                self.overlay = Overlay::Help;
+            }
+            Command::Hover => self.request_hover(),
+            Command::Definition => self.request_definition(),
+            Command::Completion => self.request_completion(),
+            Command::RenameSymbol => {
+                if self.lsp.is_some() && self.active_editor().path().is_some() {
+                    self.overlay = Overlay::Input(InputState {
+                        kind: InputKind::LspRename,
+                        value: String::new(),
+                    });
+                } else {
+                    self.set_status("Rename needs rust-analyzer and a saved file");
+                }
+            }
+        }
+    }
+
+    /// Palette keys. Always consumed; the overlay is restored unless a
+    /// command ran (which may replace it) or the app is quitting.
+    fn palette_key(&mut self, mut query: String, mut selected: usize, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => {}
+            KeyCode::Char('q') if ctrl => {
+                self.request_quit();
+            }
+            KeyCode::Up => {
+                selected = selected.saturating_sub(1);
+                self.overlay = Overlay::Palette { query, selected };
+            }
+            KeyCode::Down => {
+                let len = palette_matches(&query).len();
+                if len > 0 {
+                    selected = (selected + 1).min(len - 1);
+                }
+                self.overlay = Overlay::Palette { query, selected };
+            }
+            KeyCode::Enter => {
+                let found = palette_matches(&query).get(selected).copied();
+                if let Some(cmd) = found {
+                    self.execute_command(cmd);
+                }
+            }
+            KeyCode::Backspace => {
+                query.pop();
+                self.overlay = Overlay::Palette {
+                    query,
+                    selected: 0,
+                };
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.overlay = Overlay::Palette {
+                    query: String::new(),
+                    selected: 0,
+                };
+            }
+            KeyCode::Char(c)
+                if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                query.push(c);
+                self.overlay = Overlay::Palette {
+                    query,
+                    selected: 0,
+                };
+            }
+            _ => {
+                self.overlay = Overlay::Palette { query, selected };
+            }
+        }
+        true
     }
 
     // ----- save / quit -----
@@ -1900,6 +2146,11 @@ impl App {
                     return;
                 }
             }
+            Overlay::Palette { query, selected } => {
+                if self.palette_key(query, selected, key) {
+                    return;
+                }
+            }
             Overlay::Input(state) => {
                 if self.input_key(state, key) {
                     return;
@@ -2479,6 +2730,13 @@ impl App {
                 self.save_all();
                 true
             }
+            KeyCode::Char('p') if alt => {
+                self.overlay = Overlay::Palette {
+                    query: String::new(),
+                    selected: 0,
+                };
+                true
+            }
             KeyCode::Char('n') if ctrl => {
                 self.new_untitled_tab();
                 true
@@ -2720,13 +2978,7 @@ impl App {
                     }
                 } else if alt {
                     match lc {
-                        'l' => {
-                            let cur = self.active_editor().cursor_line_col().0 + 1;
-                            self.overlay = Overlay::Input(InputState {
-                                kind: InputKind::GotoLine,
-                                value: format!("{cur}:"),
-                            });
-                        }
+                        'l' => self.open_goto_line(),
                         'h' => self.request_hover(),
                         'a' => self.active_editor_mut().select_all(),
                         'w' => self.close_active_tab(),
@@ -3343,6 +3595,24 @@ mod tests {
         assert_eq!(app.active_editor().cursor_line_col().0, 1); // clamped to last line
         assert!(app.goto_line_submit("0").is_err());
         assert!(app.goto_line_submit("x").is_err());
+    }
+
+    #[test]
+    fn palette_matching_and_execution() {
+        assert_eq!(palette_matches("").len(), command_items().len());
+        let hits = palette_matches("save all");
+        assert_eq!(hits.first(), Some(&Command::SaveAll));
+        assert!(palette_matches("git").contains(&Command::OpenGit));
+        assert!(palette_matches("zzzzqq").is_empty());
+
+        let mut app = test_app("palette");
+        app.execute_command(Command::OpenTerminal);
+        assert!(app.bottom_open);
+        assert_eq!(app.focus, Focus::Terminal);
+        app.execute_command(Command::OpenProblems);
+        assert_eq!(app.focus, Focus::Problems);
+        app.execute_command(Command::NewTab);
+        assert!(app.tabs.len() > 2);
     }
 
     #[test]

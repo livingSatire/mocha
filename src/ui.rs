@@ -15,7 +15,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthChar;
 
-use crate::app::{App, BottomTab, Focus, Overlay, SearchFocus, SearchScope};
+use crate::app::{palette_matches, App, BottomTab, Focus, Overlay, SearchFocus, SearchScope};
 use crate::editor::display_width_str;
 use crate::git::{GitRow, Section};
 use crate::lsp::{LspSeverity, position_to_offset};
@@ -963,6 +963,7 @@ fn draw_shortcuts(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         Overlay::Help => "Esc Close",
         Overlay::GitDiff { .. } => "↑↓ Scroll   PgUp/PgDn Page   Esc Close",
         Overlay::GitLog { .. } => "↑↓ Choose   Enter Show commit diff   Esc Close",
+        Overlay::Palette { .. } => "Type to filter   ↑↓ Choose   Enter Run command   Esc Cancel",
         Overlay::Input(_) => "Enter Confirm   ^G Cancel   Ctrl+U Clear",
         Overlay::None => match app.focus {
             Focus::Editor => {
@@ -1086,6 +1087,56 @@ fn draw_overlay(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
                 })
                 .collect();
             frame.render_widget(Paragraph::new(lines), inner);
+        }
+        Overlay::Palette { query, selected } => {
+            let rect = centered(area, 56, 44);
+            frame.render_widget(Clear, rect);
+            let block = popup_block("Commands — Alt+P", theme);
+            let inner = block.inner(rect);
+            frame.render_widget(block, rect);
+            let matches = palette_matches(query);
+            let rows = inner.height.saturating_sub(1) as usize;
+            let start = if *selected >= rows && rows > 0 {
+                *selected + 1 - rows
+            } else {
+                0
+            };
+            let mut lines = vec![Line::from(vec![
+                Span::styled("> ", Style::default().fg(theme.rosewater)),
+                Span::styled(query.clone(), Style::default().fg(theme.text)),
+            ])];
+            for (i, cmd) in matches.iter().enumerate().skip(start).take(rows) {
+                let label = cmd.label();
+                let hint = cmd.shortcut();
+                let lw = display_width_str(label, 0, 4);
+                let hw = display_width_str(hint, 0, 4);
+                let pad = (inner.width as usize).saturating_sub(lw + hw + 1);
+                let base = if i == *selected {
+                    Style::default().fg(theme.text).bg(theme.selection_bg())
+                } else {
+                    Style::default().fg(theme.secondary_text())
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(label.to_string(), base),
+                    Span::styled(" ".repeat(pad), base),
+                    Span::styled(
+                        hint.to_string(),
+                        if i == *selected {
+                            base
+                        } else {
+                            Style::default().fg(theme.comment_color())
+                        },
+                    ),
+                ]));
+            }
+            frame.render_widget(Paragraph::new(lines), inner);
+            if inner.width > 0 && inner.height > 0 {
+                let cx = 2u16 + (display_width_str(query, 0, 4) as u16);
+                frame.set_cursor_position((
+                    inner.x + cx.min(inner.width.saturating_sub(1)),
+                    inner.y,
+                ));
+            }
         }
         Overlay::Finder(state) => {
             let rect = centered(area, 64, 40);
@@ -1349,6 +1400,7 @@ Editing (nano-style: ^ means hold Ctrl; this list is also in the bar below)
   ^Z / ^Y ............ Undo / redo
   ^A / ^E ............ Line start / line end    Alt+A select all
   Alt+L .............. Go to line (:col)        Alt+S save all named tabs
+  Alt+P .............. Command palette (fuzzy)
   Arrows/Home/End .... Move    Ctrl+Arrows word jump    Shift extend
   ^G or F1 ........... This help
 
