@@ -1,5 +1,5 @@
 # mocha
-
+### NOTE: This editor was made to test AI models, you can use it, but it is entirely vibe-coded. 
 **A terminal IDE for Linux that feels like VS Code but types like nano.**
 
 Tabs, an explorer, a fuzzy file finder, project-wide search & replace, tree-sitter highlighting, Rust LSP, Git, and a real terminal, all inside your terminal. Shortcuts are plain `Ctrl`-letter chords, and the bar at the bottom always shows the ones that apply right now, so there is nothing to memorize up front.
